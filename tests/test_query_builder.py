@@ -920,3 +920,29 @@ schema = "section_schema"
         assert isinstance(cfg, BoilerConfig)
         assert cfg.driver == "sqlite"
         assert cfg.dsn == "local.db"
+
+
+# =============================================================================
+# 10. PostgreSQL >= 16 version gate
+# =============================================================================
+
+
+class TestPostgresVersionGate:
+    def test_rejects_postgres_below_16(self) -> None:
+        from pysqlboiler.drivers.psql import check_postgres_version
+
+        class _FakeCur:
+            def __init__(self, vnum: str) -> None:
+                self._vnum = vnum
+
+            def execute(self, sql: str) -> None:
+                assert "server_version_num" in sql
+
+            def fetchone(self) -> dict[str, str]:
+                return {"server_version_num": self._vnum}
+
+        with pytest.raises(RuntimeError, match="PostgreSQL >= 16"):
+            check_postgres_version(_FakeCur("150008"))
+
+        assert check_postgres_version(_FakeCur("160000")) == 160000
+        assert check_postgres_version(_FakeCur("170002")) == 170002

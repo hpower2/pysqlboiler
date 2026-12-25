@@ -1,13 +1,16 @@
 # pysqlboiler
 
 [![Python 3.11+](https://img.shields.io/badge/python-3.11%2B-3776AB?logo=python&logoColor=white)](https://www.python.org/downloads/)
+[![PostgreSQL 16+](https://img.shields.io/badge/PostgreSQL-%3E%3D16-336791?logo=postgresql&logoColor=white)](https://www.postgresql.org/)
 [![License: MIT](https://img.shields.io/badge/license-MIT-green.svg)](LICENSE)
-[![PostgreSQL](https://img.shields.io/badge/PostgreSQL-psycopg3-336791?logo=postgresql&logoColor=white)](https://www.postgresql.org/)
+[![AI-Only PRs](https://img.shields.io/badge/PRs-AI--generated%20only-blueviolet.svg)](CONTRIBUTING.md)
 [![Typed](https://img.shields.io/badge/typing-typed%20%7C%20basedpyright-00A8E8)](pyrightconfig.json)
 
 **Database-First Python ORM inspired by Go's [`aarondl/sqlboiler`](https://github.com/aarondl/sqlboiler).**
 
-`pysqlboiler` introspects your live PostgreSQL or SQLite database schema and generates clean, strictly-typed Python `@dataclass` models, type-safe `WhereColumn[T]` query builders, relationship loaders, and sync/async `psycopg3` CRUD helpers — tailored directly to your actual tables.
+> **Database Support:** **PostgreSQL `>= 16` only** (enforced at introspection time via `server_version_num >= 160000`), plus built-in SQLite for zero-infra local testing. See [`TODO.md`](./TODO.md) for the MySQL / MariaDB / CockroachDB / MSSQL grand plan and [`CONTRIBUTING.md`](./CONTRIBUTING.md) (**TL;DR: no human writes this — only AI-generated PRs are accepted**).
+
+`pysqlboiler` introspects your live PostgreSQL (`>= 16`) or SQLite database schema and generates clean, strictly-typed Python `@dataclass` models, type-safe `WhereColumn[T]` query builders, relationship loaders, and sync/async `psycopg3` CRUD helpers — tailored directly to your actual tables.
 
 ---
 

@@ -86,6 +86,27 @@ def map_pg_type(
     return "Any", None
 
 
+MIN_POSTGRES_VERSION_NUM = 160000  # PostgreSQL 16.0
+
+
+def check_postgres_version(cur: Any) -> int:
+    """Verify the connected PostgreSQL server is >= 16.0 (server_version_num >= 160000)."""
+    cur.execute("SHOW server_version_num")
+    row = cur.fetchone()
+    raw_num = row["server_version_num"] if isinstance(row, dict) else (row[0] if row else None)
+    if raw_num is None:
+        raise RuntimeError("pysqlboiler could not determine PostgreSQL server_version_num.")
+    version_num = int(raw_num)
+    if version_num < MIN_POSTGRES_VERSION_NUM:
+        major = version_num // 10000
+        minor = version_num % 10000
+        raise RuntimeError(
+            f"pysqlboiler requires PostgreSQL >= 16 (detected {major}.{minor}, server_version_num={version_num}). "
+            "Older PostgreSQL versions are intentionally unsupported."
+        )
+    return version_num
+
+
 class PostgreSQLDriver:
     """Introspects a live PostgreSQL database via psycopg3."""
 
@@ -110,6 +131,7 @@ class PostgreSQLDriver:
 
         with psycopg.connect(dsn, row_factory=cast(Any, dict_row)) as conn:
             with conn.cursor() as cur:
+                check_postgres_version(cur)
                 enums_list = self._load_enums(cur, schema)
                 enum_by_name = {e.name: e for e in enums_list}
 
