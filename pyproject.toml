@@ -1,0 +1,44 @@
+[build-system]
+requires = ["hatchling>=1.25.0"]
+build-backend = "hatchling.build"
+
+[project]
+name = "pysqlboiler"
+version = "0.1.0"
+description = "SQL-first Python ORM code generator inspired by Go's SQLBoiler — introspects your live PostgreSQL database and generates strictly-typed psycopg3 models."
+readme = "README.md"
+license = { text = "MIT" }
+requires-python = ">=3.11"
+authors = [{ name = "hpower2" }]
+keywords = ["sqlboiler", "postgresql", "psycopg", "orm", "codegen", "sql-first", "typing", "pyright"]
+classifiers = [
+    "Development Status :: 4 - Beta",
+    "Intended Audience :: Developers",
+    "License :: OSI Approved :: MIT License",
+    "Programming Language :: Python :: 3",
+    "Programming Language :: Python :: 3.11",
+    "Programming Language :: Python :: 3.12",
+    "Programming Language :: Python :: 3.13",
+    "Topic :: Database",
+    "Typing :: Typed",
+]
+dependencies = [
+    "psycopg[binary]>=3.1.0",
+    "jinja2>=3.1.0",
+]
+
+[project.optional-dependencies]
+dev = [
+    "pytest>=8.0",
+    "basedpyright>=1.20",
+]
+
+[project.scripts]
+pysqlboiler = "pysqlboiler.cli:main"
+
+[project.urls]
+Homepage = "https://github.com/hpower2/pysqlboiler"
+Repository = "https://github.com/hpower2/pysqlboiler"
+
+[tool.hatch.build.targets.wheel]
+packages = ["src/pysqlboiler"]

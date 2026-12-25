@@ -1,0 +1,41 @@
+{#- Jinja2 template for generating models/__init__.py re-exports -#}
+{%- set table_list = tables if tables is defined else (db_info.tables if db_info is defined else []) -%}
+{%- set enum_list = enums if enums is defined else (db_info.enums if db_info is defined else []) -%}
+"""Auto-generated pysqlboiler models package. DO NOT EDIT."""
+
+from __future__ import annotations
+
+from pysqlboiler import M, boil, qm
+{%- if enum_list %}
+
+from .enums import (
+{%- for enum in enum_list %}
+    {{ enum.class_name }},
+{%- endfor %}
+)
+{%- endif %}
+{%- for table in table_list %}
+from .{{ table.module_name }} import (
+    {{ table.class_name }},
+    {{ table.class_name }}Cols,
+    {{ table.class_name }}Rels,
+    {{ table.class_name }}Where,
+    {{ table.module_name }},
+)
+{%- endfor %}
+
+__all__: list[str] = [
+    "M",
+    "boil",
+    "qm",
+{%- for enum in enum_list %}
+    {{ enum.class_name|tojson }},
+{%- endfor %}
+{%- for table in table_list %}
+    {{ table.class_name|tojson }},
+    {{ (table.class_name ~ "Cols")|tojson }},
+    {{ (table.class_name ~ "Rels")|tojson }},
+    {{ (table.class_name ~ "Where")|tojson }},
+    {{ table.module_name|tojson }},
+{%- endfor %}
+]

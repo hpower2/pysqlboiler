@@ -1,0 +1,105 @@
+# Example pysqlboiler.toml — SQLBoiler-style configuration for Python
+#
+# Place this file at your project root as `pysqlboiler.toml` or pass `--config <path>`.
+# CLI flags override values here; if no DSN is configured, `DATABASE_URL` is used.
+
+driver = "psql"
+output = "app/db_gen"
+schema = "public"
+wipe = false
+
+# Hooks, automatic timestamps, and soft-delete behavior
+no_hooks = false
+no_auto_timestamps = false
+add_soft_deletes = true
+soft_delete_col = "deleted_at"
+
+# Timestamp representation: "datetime" (default), "epoch_ms", or "epoch_s"
+timestamp_format = "datetime"
+
+# Optional custom Jinja2 templates directory (overrides built-in templates by filename)
+# templates_dir = "scripts/boiler_templates"
+
+# Optional table filters (when whitelist is non-empty, only listed tables are generated)
+# whitelist = ["users", "orders", "order_items"]
+blacklist = [
+    "_yoyo_log",
+    "_yoyo_migration",
+    "_yoyo_version",
+    "yoyo_lock",
+    "alembic_version",
+    "schema_migrations",
+    "sqlite_sequence",
+]
+
+# ---------------------------------------------------------------------------
+# PostgreSQL driver settings (active when driver = "psql")
+# ---------------------------------------------------------------------------
+[psql]
+# Either supply a full DSN...
+dsn = "postgresql://user:pass@localhost:5432/mydb?sslmode=disable"
+# ...or use SQLBoiler-style individual connection fields:
+# host = "localhost"
+# port = 5432
+# dbname = "mydb"
+# user = "postgres"
+# pass = "secret"
+# sslmode = "disable"
+schema = "public"
+
+# ---------------------------------------------------------------------------
+# SQLite driver settings (active when driver = "sqlite")
+# ---------------------------------------------------------------------------
+# [sqlite]
+# file = "var/app.db"
+# # or: dsn = "sqlite:///var/app.db"
+
+# ---------------------------------------------------------------------------
+# Virtual relationships (for loose-table schemas without SQL FOREIGN KEYs)
+# ---------------------------------------------------------------------------
+[[relationships]]
+table = "orders"
+column = "user_id"
+foreign_table = "users"
+foreign_column = "id"
+unique = false
+name = "user"
+
+[[relationships]]
+table = "user_profiles"
+column = "user_id"
+foreign_table = "users"
+foreign_column = "id"
+unique = true
+name = "profile"
+
+# ---------------------------------------------------------------------------
+# Custom type replacements
+# ---------------------------------------------------------------------------
+[[types]]
+match_db_type = "jsonb"
+py_type = "dict[str, Any]"
+imports = ["from typing import Any"]
+
+[[types]]
+match_table = "users"
+match_column = "status"
+py_type = "UserStatus"
+imports = ["from app.domain.enums import UserStatus"]
+
+# ---------------------------------------------------------------------------
+# Table, column, and relationship aliases
+# ---------------------------------------------------------------------------
+[aliases.tables.users]
+up_plural = "Users"
+up_singular = "User"
+down_plural = "users"
+down_singular = "user"
+
+[aliases.tables.users.columns]
+id = "user_id"
+created_at = "created_at_ms"
+
+[aliases.tables.users.relationships.orders]
+local = "orders"
+foreign = "owner"

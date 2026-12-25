@@ -1,0 +1,697 @@
+{#- Jinja2 template for generating a strictly-typed pysqlboiler model module -#}
+{%- set py_keywords = [
+    "False", "None", "True", "and", "as", "assert", "async", "await",
+    "break", "class", "continue", "def", "del", "elif", "else", "except",
+    "finally", "for", "from", "global", "if", "import", "in", "is",
+    "lambda", "nonlocal", "not", "or", "pass", "raise", "return", "try",
+    "while", "with", "yield"
+] -%}
+{%- macro py_ident(name) -%}
+{%- set ns = namespace(chars=[]) -%}
+{%- for ch in name|string -%}
+  {%- if ch.isalnum() or ch == "_" -%}
+    {%- set _ = ns.chars.append(ch) -%}
+  {%- else -%}
+    {%- set _ = ns.chars.append("_") -%}
+  {%- endif -%}
+{%- endfor -%}
+{%- set ident = ns.chars|join("") -%}
+{%- if not ident -%}
+_
+{%- elif ident[0].isdigit() -%}
+_{{ ident }}
+{%- elif ident in py_keywords -%}
+{{ ident }}_
+{%- else -%}
+{{ ident }}
+{%- endif -%}
+{%- endmacro -%}
+{%- macro upper_ident(name) -%}
+{%- set ns = namespace(chars=[], prev_us=false) -%}
+{%- for ch in name|string -%}
+  {%- if ch.isalnum() -%}
+    {%- set _ = ns.chars.append(ch.upper()) -%}
+    {%- set ns.prev_us = false -%}
+  {%- else -%}
+    {%- if not ns.prev_us -%}
+      {%- set _ = ns.chars.append("_") -%}
+      {%- set ns.prev_us = true -%}
+    {%- endif -%}
+  {%- endif -%}
+{%- endfor -%}
+{%- set ident = (ns.chars|join("")).strip("_") -%}
+{%- if not ident -%}
+_COL
+{%- elif ident[0].isdigit() -%}
+_{{ ident }}
+{%- else -%}
+{{ ident }}
+{%- endif -%}
+{%- endmacro -%}
+{#- Pre-compute import flags and metadata -#}
+{%- set imp_ns = namespace(
+    has_date=false,
+    has_datetime=false,
+    has_time=false,
+    has_timedelta=false,
+    has_decimal=false,
+    has_uuid=false,
+    has_any=false,
+    has_m2m=false,
+    enums=[],
+    foreign_imports=[],
+    foreign_seen=[],
+    col_by_name={}
+) -%}
+{%- for col in table.columns -%}
+  {%- set _ = imp_ns.col_by_name.update({col.name: col}) -%}
+  {%- if col.py_type == "date" or "[date]" in col.py_type -%}
+    {%- set imp_ns.has_date = true -%}
+  {%- endif -%}
+  {%- if "datetime" in col.py_type -%}
+    {%- set imp_ns.has_datetime = true -%}
+  {%- endif -%}
+  {%- if col.py_type == "time" or "[time]" in col.py_type -%}
+    {%- set imp_ns.has_time = true -%}
+  {%- endif -%}
+  {%- if "timedelta" in col.py_type -%}
+    {%- set imp_ns.has_timedelta = true -%}
+  {%- endif -%}
+  {%- if "Decimal" in col.py_type -%}
+    {%- set imp_ns.has_decimal = true -%}
+  {%- endif -%}
+  {%- if "UUID" in col.py_type -%}
+    {%- set imp_ns.has_uuid = true -%}
+  {%- endif -%}
+  {%- if "Any" in col.py_type -%}
+    {%- set imp_ns.has_any = true -%}
+  {%- endif -%}
+  {%- if col.enum_name and col.py_type not in imp_ns.enums -%}
+    {%- set _ = imp_ns.enums.append(col.py_type) -%}
+  {%- endif -%}
+{%- endfor -%}
+{%- if table.relationships -%}
+  {%- set imp_ns.has_any = true -%}
+{%- endif -%}
+{%- for rel in table.relationships -%}
+  {%- if rel.kind == "many_to_many" -%}
+    {%- set imp_ns.has_m2m = true -%}
+  {%- endif -%}
+  {%- if rel.foreign_class != table.class_name -%}
+    {%- set fmod = tables_by_name[rel.foreign_table].module_name if rel.foreign_table in tables_by_name else rel.foreign_table -%}
+    {%- set key = fmod ~ ":" ~ rel.foreign_class -%}
+    {%- if key not in imp_ns.foreign_seen -%}
+      {%- set _ = imp_ns.foreign_seen.append(key) -%}
+      {%- set _ = imp_ns.foreign_imports.append((fmod, rel.foreign_class)) -%}
+    {%- endif -%}
+  {%- endif -%}
+{%- endfor -%}
+{%- set dt_imports = [] -%}
+{%- if imp_ns.has_date %}{% set _ = dt_imports.append("date") %}{% endif -%}
+{%- if imp_ns.has_datetime %}{% set _ = dt_imports.append("datetime") %}{% endif -%}
+{%- if imp_ns.has_time %}{% set _ = dt_imports.append("time") %}{% endif -%}
+{%- if imp_ns.has_timedelta %}{% set _ = dt_imports.append("timedelta") %}{% endif -%}
+{%- set typing_imports = [] -%}
+{%- if imp_ns.has_any %}{% set _ = typing_imports.append("Any") %}{% endif -%}
+{%- set _ = typing_imports.append("ClassVar") -%}
+{%- if table.columns %}{% set _ = typing_imports.append("Literal") %}{% endif -%}
+{%- set _ = typing_imports.append("Optional") -%}
+{%- if imp_ns.foreign_imports %}{% set _ = typing_imports.append("TYPE_CHECKING") %}{% endif -%}
+{%- set needs_exec = (table.relationships|length > 0) or (table.unique_columns|length > 0) -%}
+{%- set boil_imports = [] -%}
+{%- if needs_exec %}{% set _ = boil_imports.append("AsyncExecutor") %}{% set _ = boil_imports.append("Executor") %}{% endif -%}
+{%- set _ = boil_imports.append("TimestampFormat") -%}
+{%- if imp_ns.has_m2m %}{% set _ = boil_imports.append("aexec_fetchall") %}{% set _ = boil_imports.append("exec_fetchall") %}{% endif -%}
+{%- set soft_del = table.soft_delete_col if (config.add_soft_deletes and table.soft_delete_col) else none -%}
+{%- set id_cols = [] -%}
+{%- set def_cols = [] -%}
+{%- set jsonb_cols = [] -%}
+{%- set vec_cols = [] -%}
+{%- for col in table.columns -%}
+  {%- if col.is_identity %}{% set _ = id_cols.append(col.name) %}{% endif -%}
+  {%- if col.has_default %}{% set _ = def_cols.append(col.name) %}{% endif -%}
+  {%- if col.is_jsonb %}{% set _ = jsonb_cols.append(col.name) %}{% endif -%}
+  {%- if col.is_vector %}{% set _ = vec_cols.append(col.name) %}{% endif -%}
+{%- endfor -%}
+"""Auto-generated model for table ``{{ table.name }}``. DO NOT EDIT."""
+
+from __future__ import annotations
+
+from dataclasses import dataclass, field
+{%- if dt_imports %}
+from datetime import {{ dt_imports|join(", ") }}
+{%- endif %}
+{%- if imp_ns.has_decimal %}
+from decimal import Decimal
+{%- endif %}
+from typing import {{ typing_imports|join(", ") }}
+{%- if imp_ns.has_uuid %}
+from uuid import UUID
+{%- endif %}
+{%- if extra_imports is defined and extra_imports %}
+{%- for imp_line in extra_imports %}
+{{ imp_line }}
+{%- endfor %}
+{%- endif %}
+
+from pysqlboiler import BaseModel, ModelQuery{% if imp_ns.has_m2m %}, qm{% endif %}
+from pysqlboiler.boil import {{ boil_imports|join(", ") }}
+from pysqlboiler.queries import QueryMod, WhereColumn{% if imp_ns.has_m2m %}, Query, get_dialect{% endif %}
+{%- if imp_ns.enums %}
+
+from .enums import {{ imp_ns.enums|sort|join(", ") }}
+{%- endif %}
+{%- if imp_ns.foreign_imports %}
+
+if TYPE_CHECKING:
+{%- for fmod, fcls in imp_ns.foreign_imports|sort %}
+    from .{{ fmod }} import {{ fcls }}
+{%- endfor %}
+{%- endif %}
+
+{% if table.columns %}
+{{ table.class_name }}Col = Literal[
+{%- for col in table.columns %}
+    {{ col.name|tojson }},
+{%- endfor %}
+]
+{% else %}
+{{ table.class_name }}Col = str
+{% endif %}
+
+
+class {{ table.class_name }}Cols:
+    """Column name constants for ``{{ table.name }}``."""
+
+    TABLE: ClassVar[str] = {{ table.name|tojson }}
+{%- for col in table.columns %}
+{%- set cname = upper_ident(col.name)|trim %}
+{%- if cname == "TABLE" %}{% set cname = "COL_TABLE" %}{% endif %}
+    {{ cname }}: ClassVar[str] = {{ col.name|tojson }}
+{%- endfor %}
+
+
+class {{ table.class_name }}Rels:
+    """Relationship name constants for ``{{ table.name }}``."""
+{% if table.relationships %}
+{%- for rel in table.relationships %}
+    {{ rel.const_name }}: ClassVar[str] = {{ rel.name|tojson }}
+{%- endfor %}
+{% else %}
+    pass
+{% endif %}
+
+
+class {{ table.class_name }}Where:
+    """Type-safe WHERE column helpers for ``{{ table.name }}``."""
+{% if table.columns %}
+{%- for col in table.columns %}
+    {{ py_ident(col.name)|trim }}: ClassVar[WhereColumn[{{ col.py_type }}]] = WhereColumn({{ (table.name ~ "." ~ col.name)|tojson }})
+{%- endfor %}
+{% else %}
+    pass
+{% endif %}
+
+
+@dataclass
+class {{ table.class_name }}R:
+    """Loaded relationship container for :class:`{{ table.class_name }}`."""
+{% if table.relationships %}
+{%- for rel in table.relationships %}
+{%- if rel.kind in ("to_one", "one_to_one") %}
+    {{ py_ident(rel.name)|trim }}: Optional[{{ rel.foreign_class }}] = None
+{%- else %}
+    {{ py_ident(rel.name)|trim }}: list[{{ rel.foreign_class }}] = field(default_factory=list)
+{%- endif %}
+{%- endfor %}
+{% else %}
+    pass
+{% endif %}
+
+
+class {{ table.class_name }}L:
+    """Batched eager loaders for :class:`{{ table.class_name }}`."""
+{% if table.relationships %}
+{%- for rel in table.relationships %}
+{%- set fmod = tables_by_name[rel.foreign_table].module_name if rel.foreign_table in tables_by_name else rel.foreign_table %}
+{%- set r_attr = py_ident(rel.name)|trim %}
+{%- set is_self = (rel.foreign_class == table.class_name) %}
+
+    @classmethod
+    def load_{{ rel.name }}(
+        cls,
+        conn: Executor,
+        objs: list[{{ table.class_name }}],
+        *mods: QueryMod,
+    ) -> None:
+        if not objs:
+            return
+{%- if rel.kind in ("to_one", "one_to_one") %}
+        local_keys = list(
+            {
+                getattr(obj, {{ rel.local_column|tojson }})
+                for obj in objs
+                if getattr(obj, {{ rel.local_column|tojson }}) is not None
+            }
+        )
+        if not local_keys:
+            for obj in objs:
+                obj.r.{{ r_attr }} = None
+            return
+{%- if not is_self %}
+        from .{{ fmod }} import {{ rel.foreign_class }}
+{%- endif %}
+        rows = {{ rel.foreign_class }}.query(
+            WhereColumn[Any]({{ (rel.foreign_table ~ "." ~ rel.foreign_column)|tojson }}).in_(local_keys),
+            *mods,
+        ).all(conn)
+        by_key: dict[Any, {{ rel.foreign_class }}] = {
+            getattr(row, {{ rel.foreign_column|tojson }}): row for row in rows
+        }
+        for obj in objs:
+            key = getattr(obj, {{ rel.local_column|tojson }})
+            obj.r.{{ r_attr }} = by_key.get(key) if key is not None else None
+{%- elif rel.kind == "to_many" %}
+        for obj in objs:
+            obj.r.{{ r_attr }} = []
+        local_keys = list(
+            {
+                getattr(obj, {{ rel.local_column|tojson }})
+                for obj in objs
+                if getattr(obj, {{ rel.local_column|tojson }}) is not None
+            }
+        )
+        if not local_keys:
+            return
+{%- if not is_self %}
+        from .{{ fmod }} import {{ rel.foreign_class }}
+{%- endif %}
+        rows = {{ rel.foreign_class }}.query(
+            WhereColumn[Any]({{ (rel.foreign_table ~ "." ~ rel.foreign_column)|tojson }}).in_(local_keys),
+            *mods,
+        ).all(conn)
+        grouped: dict[Any, list[{{ rel.foreign_class }}]] = {}
+        for row in rows:
+            fkey = getattr(row, {{ rel.foreign_column|tojson }})
+            grouped.setdefault(fkey, []).append(row)
+        for obj in objs:
+            key = getattr(obj, {{ rel.local_column|tojson }})
+            obj.r.{{ r_attr }} = list(grouped.get(key, ())) if key is not None else []
+{%- elif rel.kind == "many_to_many" %}
+        for obj in objs:
+            obj.r.{{ r_attr }} = []
+        local_keys = list(
+            {
+                getattr(obj, {{ rel.local_column|tojson }})
+                for obj in objs
+                if getattr(obj, {{ rel.local_column|tojson }}) is not None
+            }
+        )
+        if not local_keys:
+            return
+{%- if not is_self %}
+        from .{{ fmod }} import {{ rel.foreign_class }}
+{%- endif %}
+        join_q = Query(
+            dialect=get_dialect({{ table.class_name }}.__dialect__),
+            from_table={{ rel.join_table|tojson }},
+        ).apply(
+            qm.select({{ rel.join_local_column|tojson }}, {{ rel.join_foreign_column|tojson }}),
+            WhereColumn[Any]({{ (rel.join_table ~ "." ~ rel.join_local_column)|tojson }}).in_(local_keys),
+        )
+        join_sql, join_params = join_q.build_select()
+        join_rows = exec_fetchall(conn, join_sql, join_params)
+        foreign_keys = list(
+            {
+                jr[{{ rel.join_foreign_column|tojson }}]
+                for jr in join_rows
+                if jr[{{ rel.join_foreign_column|tojson }}] is not None
+            }
+        )
+        if not foreign_keys:
+            return
+        rows = {{ rel.foreign_class }}.query(
+            WhereColumn[Any]({{ (rel.foreign_table ~ "." ~ rel.foreign_column)|tojson }}).in_(foreign_keys),
+            *mods,
+        ).all(conn)
+        by_fkey: dict[Any, {{ rel.foreign_class }}] = {
+            getattr(row, {{ rel.foreign_column|tojson }}): row for row in rows
+        }
+        grouped: dict[Any, list[{{ rel.foreign_class }}]] = {}
+        for jr in join_rows:
+            lkey = jr[{{ rel.join_local_column|tojson }}]
+            fkey = jr[{{ rel.join_foreign_column|tojson }}]
+            target = by_fkey.get(fkey)
+            if target is not None:
+                grouped.setdefault(lkey, []).append(target)
+        for obj in objs:
+            key = getattr(obj, {{ rel.local_column|tojson }})
+            obj.r.{{ r_attr }} = list(grouped.get(key, ())) if key is not None else []
+{%- endif %}
+
+    @classmethod
+    async def aload_{{ rel.name }}(
+        cls,
+        conn: AsyncExecutor,
+        objs: list[{{ table.class_name }}],
+        *mods: QueryMod,
+    ) -> None:
+        if not objs:
+            return
+{%- if rel.kind in ("to_one", "one_to_one") %}
+        local_keys = list(
+            {
+                getattr(obj, {{ rel.local_column|tojson }})
+                for obj in objs
+                if getattr(obj, {{ rel.local_column|tojson }}) is not None
+            }
+        )
+        if not local_keys:
+            for obj in objs:
+                obj.r.{{ r_attr }} = None
+            return
+{%- if not is_self %}
+        from .{{ fmod }} import {{ rel.foreign_class }}
+{%- endif %}
+        rows = await {{ rel.foreign_class }}.query(
+            WhereColumn[Any]({{ (rel.foreign_table ~ "." ~ rel.foreign_column)|tojson }}).in_(local_keys),
+            *mods,
+        ).aall(conn)
+        by_key: dict[Any, {{ rel.foreign_class }}] = {
+            getattr(row, {{ rel.foreign_column|tojson }}): row for row in rows
+        }
+        for obj in objs:
+            key = getattr(obj, {{ rel.local_column|tojson }})
+            obj.r.{{ r_attr }} = by_key.get(key) if key is not None else None
+{%- elif rel.kind == "to_many" %}
+        for obj in objs:
+            obj.r.{{ r_attr }} = []
+        local_keys = list(
+            {
+                getattr(obj, {{ rel.local_column|tojson }})
+                for obj in objs
+                if getattr(obj, {{ rel.local_column|tojson }}) is not None
+            }
+        )
+        if not local_keys:
+            return
+{%- if not is_self %}
+        from .{{ fmod }} import {{ rel.foreign_class }}
+{%- endif %}
+        rows = await {{ rel.foreign_class }}.query(
+            WhereColumn[Any]({{ (rel.foreign_table ~ "." ~ rel.foreign_column)|tojson }}).in_(local_keys),
+            *mods,
+        ).aall(conn)
+        grouped: dict[Any, list[{{ rel.foreign_class }}]] = {}
+        for row in rows:
+            fkey = getattr(row, {{ rel.foreign_column|tojson }})
+            grouped.setdefault(fkey, []).append(row)
+        for obj in objs:
+            key = getattr(obj, {{ rel.local_column|tojson }})
+            obj.r.{{ r_attr }} = list(grouped.get(key, ())) if key is not None else []
+{%- elif rel.kind == "many_to_many" %}
+        for obj in objs:
+            obj.r.{{ r_attr }} = []
+        local_keys = list(
+            {
+                getattr(obj, {{ rel.local_column|tojson }})
+                for obj in objs
+                if getattr(obj, {{ rel.local_column|tojson }}) is not None
+            }
+        )
+        if not local_keys:
+            return
+{%- if not is_self %}
+        from .{{ fmod }} import {{ rel.foreign_class }}
+{%- endif %}
+        join_q = Query(
+            dialect=get_dialect({{ table.class_name }}.__dialect__),
+            from_table={{ rel.join_table|tojson }},
+        ).apply(
+            qm.select({{ rel.join_local_column|tojson }}, {{ rel.join_foreign_column|tojson }}),
+            WhereColumn[Any]({{ (rel.join_table ~ "." ~ rel.join_local_column)|tojson }}).in_(local_keys),
+        )
+        join_sql, join_params = join_q.build_select()
+        join_rows = await aexec_fetchall(conn, join_sql, join_params)
+        foreign_keys = list(
+            {
+                jr[{{ rel.join_foreign_column|tojson }}]
+                for jr in join_rows
+                if jr[{{ rel.join_foreign_column|tojson }}] is not None
+            }
+        )
+        if not foreign_keys:
+            return
+        rows = await {{ rel.foreign_class }}.query(
+            WhereColumn[Any]({{ (rel.foreign_table ~ "." ~ rel.foreign_column)|tojson }}).in_(foreign_keys),
+            *mods,
+        ).aall(conn)
+        by_fkey: dict[Any, {{ rel.foreign_class }}] = {
+            getattr(row, {{ rel.foreign_column|tojson }}): row for row in rows
+        }
+        grouped: dict[Any, list[{{ rel.foreign_class }}]] = {}
+        for jr in join_rows:
+            lkey = jr[{{ rel.join_local_column|tojson }}]
+            fkey = jr[{{ rel.join_foreign_column|tojson }}]
+            target = by_fkey.get(fkey)
+            if target is not None:
+                grouped.setdefault(lkey, []).append(target)
+        for obj in objs:
+            key = getattr(obj, {{ rel.local_column|tojson }})
+            obj.r.{{ r_attr }} = list(grouped.get(key, ())) if key is not None else []
+{%- endif %}
+{%- endfor %}
+{% else %}
+    pass
+{% endif %}
+
+
+@dataclass(kw_only=True)
+class {{ table.class_name }}(BaseModel):
+    """Model for table ``{{ table.name }}``."""
+
+    __table__: ClassVar[str] = {{ table.name|tojson }}
+    __schema__: ClassVar[str] = {{ table.schema|tojson }}
+    __dialect__: ClassVar[str] = {{ db_info.dialect|tojson }}
+    __columns__: ClassVar[tuple[str, ...]] = (
+{%- for col in table.columns %}
+        {{ col.name|tojson }},
+{%- endfor %}
+    )
+    __primary_keys__: ClassVar[tuple[str, ...]] = (
+{%- for pk in table.primary_keys %}
+        {{ pk|tojson }},
+{%- endfor %}
+    )
+    __identity_columns__: ClassVar[frozenset[str]] = {% if id_cols %}frozenset({ {% for c in id_cols %}{{ c|tojson }}{% if not loop.last %}, {% endif %}{% endfor %} }){% else %}frozenset(){% endif %}
+    __default_columns__: ClassVar[frozenset[str]] = {% if def_cols %}frozenset({ {% for c in def_cols %}{{ c|tojson }}{% if not loop.last %}, {% endif %}{% endfor %} }){% else %}frozenset(){% endif %}
+    __jsonb_columns__: ClassVar[frozenset[str]] = {% if jsonb_cols %}frozenset({ {% for c in jsonb_cols %}{{ c|tojson }}{% if not loop.last %}, {% endif %}{% endfor %} }){% else %}frozenset(){% endif %}
+    __vector_columns__: ClassVar[frozenset[str]] = {% if vec_cols %}frozenset({ {% for c in vec_cols %}{{ c|tojson }}{% if not loop.last %}, {% endif %}{% endfor %} }){% else %}frozenset(){% endif %}
+    __soft_delete_col__: ClassVar[Optional[str]] = {{ soft_del|tojson if soft_del else "None" }}
+    __auto_timestamps__: ClassVar[bool] = {{ "False" if config.no_auto_timestamps else "True" }}
+    __timestamp_format__: ClassVar[TimestampFormat] = {{ config.timestamp_format|tojson }}
+    __hooks_enabled__: ClassVar[bool] = {{ "False" if config.no_hooks else "True" }}
+
+    COLS: ClassVar[type[{{ table.class_name }}Cols]] = {{ table.class_name }}Cols
+    RELS: ClassVar[type[{{ table.class_name }}Rels]] = {{ table.class_name }}Rels
+    WHERE: ClassVar[type[{{ table.class_name }}Where]] = {{ table.class_name }}Where
+    L: ClassVar[type[{{ table.class_name }}L]] = {{ table.class_name }}L
+
+{%- for col in table.columns %}
+{%- set is_opt = col.nullable or col.is_identity or col.has_default or col.name in ("created_at", "updated_at", "deleted_at") or (soft_del and col.name == soft_del) %}
+{%- if is_opt %}
+    {{ py_ident(col.name)|trim }}: Optional[{{ col.py_type }}] = None
+{%- else %}
+    {{ py_ident(col.name)|trim }}: {{ col.py_type }}
+{%- endif %}
+{%- endfor %}
+    r: {{ table.class_name }}R = field(default_factory={{ table.class_name }}R, repr=False, compare=False)
+
+    @property
+    def R(self) -> {{ table.class_name }}R:
+        """Alias for :attr:`r` (SQLBoiler-style uppercase relation container)."""
+        return self.r
+{%- for ucol in table.unique_columns %}
+{%- set col_obj = imp_ns.col_by_name.get(ucol) %}
+{%- set col_type = col_obj.py_type if col_obj else "Any" %}
+{%- set param_name = py_ident(ucol)|trim %}
+
+    @classmethod
+    def find_by_{{ ucol }}(
+        cls,
+        conn: Executor,
+        {{ param_name }}: {{ col_type }},
+        *mods: QueryMod,
+    ) -> Optional[{{ table.class_name }}]:
+        """Find a single :class:`{{ table.class_name }}` by unique column ``{{ ucol }}``."""
+        return cls.query({{ table.class_name }}Where.{{ param_name }}.eq({{ param_name }}), *mods).one(conn)
+
+    @classmethod
+    async def afind_by_{{ ucol }}(
+        cls,
+        conn: AsyncExecutor,
+        {{ param_name }}: {{ col_type }},
+        *mods: QueryMod,
+    ) -> Optional[{{ table.class_name }}]:
+        """Async version of :meth:`find_by_{{ ucol }}`."""
+        return await cls.query({{ table.class_name }}Where.{{ param_name }}.eq({{ param_name }}), *mods).aone(conn)
+{%- endfor %}
+{%- for rel in table.relationships %}
+{%- set fmod = tables_by_name[rel.foreign_table].module_name if rel.foreign_table in tables_by_name else rel.foreign_table %}
+{%- set is_self = (rel.foreign_class == table.class_name) %}
+{%- if rel.kind in ("to_one", "one_to_one") %}
+
+    def get_{{ rel.name }}(
+        self,
+        conn: Executor,
+        *mods: QueryMod,
+    ) -> Optional[{{ rel.foreign_class }}]:
+        """Fetch related :class:`{{ rel.foreign_class }}` via ``{{ rel.name }}``."""
+        key = getattr(self, {{ rel.local_column|tojson }})
+        if key is None:
+            return None
+{%- if not is_self %}
+        from .{{ fmod }} import {{ rel.foreign_class }}
+{%- endif %}
+        return {{ rel.foreign_class }}.query(
+            WhereColumn[Any]({{ (rel.foreign_table ~ "." ~ rel.foreign_column)|tojson }}).eq(key),
+            *mods,
+        ).one(conn)
+
+    async def aget_{{ rel.name }}(
+        self,
+        conn: AsyncExecutor,
+        *mods: QueryMod,
+    ) -> Optional[{{ rel.foreign_class }}]:
+        """Async version of :meth:`get_{{ rel.name }}`."""
+        key = getattr(self, {{ rel.local_column|tojson }})
+        if key is None:
+            return None
+{%- if not is_self %}
+        from .{{ fmod }} import {{ rel.foreign_class }}
+{%- endif %}
+        return await {{ rel.foreign_class }}.query(
+            WhereColumn[Any]({{ (rel.foreign_table ~ "." ~ rel.foreign_column)|tojson }}).eq(key),
+            *mods,
+        ).aone(conn)
+{%- elif rel.kind == "to_many" %}
+
+    def get_{{ rel.name }}(
+        self,
+        conn: Executor,
+        *mods: QueryMod,
+    ) -> list[{{ rel.foreign_class }}]:
+        """Fetch related :class:`{{ rel.foreign_class }}` rows via ``{{ rel.name }}``."""
+        key = getattr(self, {{ rel.local_column|tojson }})
+        if key is None:
+            return []
+{%- if not is_self %}
+        from .{{ fmod }} import {{ rel.foreign_class }}
+{%- endif %}
+        return {{ rel.foreign_class }}.query(
+            WhereColumn[Any]({{ (rel.foreign_table ~ "." ~ rel.foreign_column)|tojson }}).eq(key),
+            *mods,
+        ).all(conn)
+
+    async def aget_{{ rel.name }}(
+        self,
+        conn: AsyncExecutor,
+        *mods: QueryMod,
+    ) -> list[{{ rel.foreign_class }}]:
+        """Async version of :meth:`get_{{ rel.name }}`."""
+        key = getattr(self, {{ rel.local_column|tojson }})
+        if key is None:
+            return []
+{%- if not is_self %}
+        from .{{ fmod }} import {{ rel.foreign_class }}
+{%- endif %}
+        return await {{ rel.foreign_class }}.query(
+            WhereColumn[Any]({{ (rel.foreign_table ~ "." ~ rel.foreign_column)|tojson }}).eq(key),
+            *mods,
+        ).aall(conn)
+{%- elif rel.kind == "many_to_many" %}
+
+    def get_{{ rel.name }}(
+        self,
+        conn: Executor,
+        *mods: QueryMod,
+    ) -> list[{{ rel.foreign_class }}]:
+        """Fetch related :class:`{{ rel.foreign_class }}` rows via ``{{ rel.join_table }}``."""
+        key = getattr(self, {{ rel.local_column|tojson }})
+        if key is None:
+            return []
+{%- if not is_self %}
+        from .{{ fmod }} import {{ rel.foreign_class }}
+{%- endif %}
+        join_q = Query(
+            dialect=get_dialect(self.__dialect__),
+            from_table={{ rel.join_table|tojson }},
+        ).apply(
+            qm.select({{ rel.join_foreign_column|tojson }}),
+            WhereColumn[Any]({{ (rel.join_table ~ "." ~ rel.join_local_column)|tojson }}).eq(key),
+        )
+        join_sql, join_params = join_q.build_select()
+        join_rows = exec_fetchall(conn, join_sql, join_params)
+        foreign_keys = [
+            jr[{{ rel.join_foreign_column|tojson }}]
+            for jr in join_rows
+            if jr[{{ rel.join_foreign_column|tojson }}] is not None
+        ]
+        if not foreign_keys:
+            return []
+        return {{ rel.foreign_class }}.query(
+            WhereColumn[Any]({{ (rel.foreign_table ~ "." ~ rel.foreign_column)|tojson }}).in_(foreign_keys),
+            *mods,
+        ).all(conn)
+
+    async def aget_{{ rel.name }}(
+        self,
+        conn: AsyncExecutor,
+        *mods: QueryMod,
+    ) -> list[{{ rel.foreign_class }}]:
+        """Async version of :meth:`get_{{ rel.name }}`."""
+        key = getattr(self, {{ rel.local_column|tojson }})
+        if key is None:
+            return []
+{%- if not is_self %}
+        from .{{ fmod }} import {{ rel.foreign_class }}
+{%- endif %}
+        join_q = Query(
+            dialect=get_dialect(self.__dialect__),
+            from_table={{ rel.join_table|tojson }},
+        ).apply(
+            qm.select({{ rel.join_foreign_column|tojson }}),
+            WhereColumn[Any]({{ (rel.join_table ~ "." ~ rel.join_local_column)|tojson }}).eq(key),
+        )
+        join_sql, join_params = join_q.build_select()
+        join_rows = await aexec_fetchall(conn, join_sql, join_params)
+        foreign_keys = [
+            jr[{{ rel.join_foreign_column|tojson }}]
+            for jr in join_rows
+            if jr[{{ rel.join_foreign_column|tojson }}] is not None
+        ]
+        if not foreign_keys:
+            return []
+        return await {{ rel.foreign_class }}.query(
+            WhereColumn[Any]({{ (rel.foreign_table ~ "." ~ rel.foreign_column)|tojson }}).in_(foreign_keys),
+            *mods,
+        ).aall(conn)
+{%- endif %}
+{%- endfor %}
+
+
+def {{ py_ident(table.module_name)|trim }}(*mods: QueryMod) -> ModelQuery[{{ table.class_name }}]:
+    """Start a typed :class:`ModelQuery` for ``{{ table.name }}``."""
+    return {{ table.class_name }}.query(*mods)
+
+
+__all__: list[str] = [
+    {{ table.class_name|tojson }},
+    {{ (table.class_name ~ "Col")|tojson }},
+    {{ (table.class_name ~ "Cols")|tojson }},
+    {{ (table.class_name ~ "L")|tojson }},
+    {{ (table.class_name ~ "R")|tojson }},
+    {{ (table.class_name ~ "Rels")|tojson }},
+    {{ (table.class_name ~ "Where")|tojson }},
+    {{ (py_ident(table.module_name)|trim)|tojson }},
+]

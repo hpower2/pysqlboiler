@@ -1,0 +1,63 @@
+{#- Jinja2 template for generating Python StrEnum classes from database ENUMs -#}
+{%- set enum_list = enums if enums is defined else (db_info.enums if db_info is defined else []) -%}
+{%- macro sanitize_member(raw) -%}
+{%- set ns = namespace(chars=[], prev_us=false) -%}
+{%- for ch in raw|string -%}
+  {%- if ch.isalnum() -%}
+    {%- set _ = ns.chars.append(ch.upper()) -%}
+    {%- set ns.prev_us = false -%}
+  {%- else -%}
+    {%- if not ns.prev_us -%}
+      {%- set _ = ns.chars.append("_") -%}
+      {%- set ns.prev_us = true -%}
+    {%- endif -%}
+  {%- endif -%}
+{%- endfor -%}
+{%- set ident = ns.chars|join("") -%}
+{%- set ident = ident.strip("_") -%}
+{%- if not ident -%}
+_EMPTY
+{%- elif ident[0].isdigit() -%}
+_{{ ident }}
+{%- else -%}
+{{ ident }}
+{%- endif -%}
+{%- endmacro -%}
+"""Auto-generated database enum definitions. DO NOT EDIT."""
+
+from __future__ import annotations
+{% if enum_list %}
+
+from enum import StrEnum
+{% endif %}
+{% for enum in enum_list %}
+
+
+class {{ enum.class_name }}(StrEnum):
+    """Database enum ``{{ enum.name }}``."""
+{% if enum.values %}
+{%- set seen_ns = namespace(names=[]) %}
+{%- for val in enum.values %}
+{%- set base_name = sanitize_member(val)|trim %}
+{%- set member_ns = namespace(name=base_name, suffix=2) %}
+{%- if member_ns.name in seen_ns.names %}
+  {%- for _ in range(100) %}
+    {%- if member_ns.name in seen_ns.names %}
+      {%- set member_ns.name = base_name ~ "_" ~ member_ns.suffix %}
+      {%- set member_ns.suffix = member_ns.suffix + 1 %}
+    {%- endif %}
+  {%- endfor %}
+{%- endif %}
+{%- set _ = seen_ns.names.append(member_ns.name) %}
+    {{ member_ns.name }} = {{ val|tojson }}
+{%- endfor %}
+{% else %}
+    pass
+{% endif %}
+{% endfor %}
+
+__all__: list[str] = [
+{%- for enum in enum_list %}
+    {{ enum.class_name|tojson }},
+{%- endfor %}
+]
