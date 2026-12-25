@@ -604,13 +604,13 @@ class TestPgQueryModsAndBuilders:
         )
         assert sql == (
             'MERGE INTO "inventory" AS t '
-            'USING (VALUES (%s, %s, %s)) AS s("sku", "warehouse", "qty") '
-            'ON t."sku" = s."sku" AND t."warehouse" = s."warehouse" '
-            'WHEN MATCHED THEN UPDATE SET "qty" = s."qty" '
+            'USING (SELECT 1) AS s '
+            'ON t."sku" = %s AND t."warehouse" = %s '
+            'WHEN MATCHED THEN UPDATE SET "qty" = %s '
             'WHEN NOT MATCHED THEN INSERT ("sku", "warehouse", "qty") '
-            'VALUES (s."sku", s."warehouse", s."qty")'
+            'VALUES (%s, %s, %s)'
         )
-        assert params == ("SKU-1", "W1", 42)
+        assert params == ("SKU-1", "W1", 42, "SKU-1", "W1", 42)
 
         sql_custom, _ = q.build_merge(
             "inventory",
@@ -620,7 +620,7 @@ class TestPgQueryModsAndBuilders:
             insert_cols=["sku"],
         )
         assert "WHEN MATCHED" not in sql_custom
-        assert 'WHEN NOT MATCHED THEN INSERT ("sku") VALUES (s."sku")' in sql_custom
+        assert 'WHEN NOT MATCHED THEN INSERT ("sku") VALUES (%s)' in sql_custom
 
         with pytest.raises(ValueError, match="at least one column value"):
             q.build_merge("inventory", {}, match_cols=["sku"], update_cols=["qty"])

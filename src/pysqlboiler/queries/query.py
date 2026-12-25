@@ -505,31 +505,33 @@ class Query:
 
         tbl = self._format_table(table)
         src_cols = list(values.keys())
-        val_phs_list: list[str] = []
         params_list: list[Any] = []
-        for c in src_cols:
-            ph, adapted = self._wrap_value(c, values[c], vector_cols, jsonb_cols)
-            val_phs_list.append(ph)
-            params_list.append(adapted)
-        val_phs = ", ".join(val_phs_list)
-        src_col_list = ", ".join(self.dialect.quote(c) for c in src_cols)
-        params = tuple(params_list)
 
-        on_clause = " AND ".join(
-            f"t.{self.dialect.quote(c)} = s.{self.dialect.quote(c)}" for c in match_cols
-        )
-        sql = f"MERGE INTO {tbl} AS t USING (VALUES ({val_phs})) AS s({src_col_list}) ON {on_clause}"
+        # Bind match columns in ON directly against target columns so Postgres infers exact column types
+        # (including ENUM, citext, vector, ltree, hstore, JSONB) without VALUES() text-inference mismatches.
+        on_parts: list[str] = []
+        for c in match_cols:
+            ph, adapted = self._wrap_value(c, values[c], vector_cols, jsonb_cols)
+            on_parts.append(f"t.{self.dialect.quote(c)} = {ph}")
+            params_list.append(adapted)
+        sql = f"MERGE INTO {tbl} AS t USING (SELECT 1) AS s ON {' AND '.join(on_parts)}"
 
         if update_cols:
-            set_clause = ", ".join(
-                f"{self.dialect.quote(c)} = s.{self.dialect.quote(c)}" for c in update_cols
-            )
-            sql += f" WHEN MATCHED THEN UPDATE SET {set_clause}"
+            set_parts: list[str] = []
+            for c in update_cols:
+                ph, adapted = self._wrap_value(c, values[c], vector_cols, jsonb_cols)
+                set_parts.append(f"{self.dialect.quote(c)} = {ph}")
+                params_list.append(adapted)
+            sql += f" WHEN MATCHED THEN UPDATE SET {', '.join(set_parts)}"
 
         ins_cols = list(insert_cols) if insert_cols is not None else src_cols
         if ins_cols:
             ins_target = ", ".join(self.dialect.quote(c) for c in ins_cols)
-            ins_source = ", ".join(f"s.{self.dialect.quote(c)}" for c in ins_cols)
-            sql += f" WHEN NOT MATCHED THEN INSERT ({ins_target}) VALUES ({ins_source})"
+            ins_phs: list[str] = []
+            for c in ins_cols:
+                ph, adapted = self._wrap_value(c, values[c], vector_cols, jsonb_cols)
+                ins_phs.append(ph)
+                params_list.append(adapted)
+            sql += f" WHEN NOT MATCHED THEN INSERT ({ins_target}) VALUES ({', '.join(ins_phs)})"
 
-        return sql, params
+        return sql, tuple(params_list)
