@@ -783,6 +783,9 @@ class BaseModel:
             upd_spec,
         )
 
+        if insert_columns is None:
+            ins_cols = [c for c in ins_cols if all_values.get(c) is not None or c in match_cols]
+
         needed: list[str] = []
         seen: set[str] = set()
         for col in (*match_cols, *ins_cols, *upd_cols):
@@ -798,6 +801,8 @@ class BaseModel:
             match_cols=match_cols,
             update_cols=upd_cols,
             insert_cols=ins_cols,
+            vector_cols=cls.__vector_columns__,
+            jsonb_cols=cls.__jsonb_columns__,
         )
         return exec_execute(conn, sql, params)
 
@@ -833,6 +838,9 @@ class BaseModel:
             upd_spec,
         )
 
+        if insert_columns is None:
+            ins_cols = [c for c in ins_cols if all_values.get(c) is not None or c in match_cols]
+
         needed: list[str] = []
         seen: set[str] = set()
         for col in (*match_cols, *ins_cols, *upd_cols):
@@ -848,6 +856,8 @@ class BaseModel:
             match_cols=match_cols,
             update_cols=upd_cols,
             insert_cols=ins_cols,
+            vector_cols=cls.__vector_columns__,
+            jsonb_cols=cls.__jsonb_columns__,
         )
         return await aexec_execute(conn, sql, params)
 

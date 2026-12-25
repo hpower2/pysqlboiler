@@ -494,6 +494,8 @@ class Query:
         update_cols: Sequence[str],
         *,
         insert_cols: Optional[Sequence[str]] = None,
+        vector_cols: frozenset[str] = frozenset(),
+        jsonb_cols: frozenset[str] = frozenset(),
     ) -> tuple[str, tuple[Any, ...]]:
         """Compile a PostgreSQL 16/17 native ``MERGE INTO`` statement."""
         if not values:
@@ -503,10 +505,15 @@ class Query:
 
         tbl = self._format_table(table)
         src_cols = list(values.keys())
-        ph = self.dialect.placeholder
-        val_phs = ", ".join(ph for _ in src_cols)
+        val_phs_list: list[str] = []
+        params_list: list[Any] = []
+        for c in src_cols:
+            ph, adapted = self._wrap_value(c, values[c], vector_cols, jsonb_cols)
+            val_phs_list.append(ph)
+            params_list.append(adapted)
+        val_phs = ", ".join(val_phs_list)
         src_col_list = ", ".join(self.dialect.quote(c) for c in src_cols)
-        params = tuple(values[c] for c in src_cols)
+        params = tuple(params_list)
 
         on_clause = " AND ".join(
             f"t.{self.dialect.quote(c)} = s.{self.dialect.quote(c)}" for c in match_cols
