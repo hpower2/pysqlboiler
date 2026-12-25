@@ -12,6 +12,21 @@ from pysqlboiler.queries.dialect import (
     get_dialect,
 )
 from pysqlboiler.queries.eager import aexecute_eager_loads, execute_eager_loads
+from pysqlboiler.queries.ext_where import (
+    GeoPoint,
+    GeoWhereColumn,
+    HStoreWhereColumn,
+    LTreeWhereColumn,
+    TextWhereColumn,
+    VectorWhereColumn,
+)
+from pysqlboiler.queries.pg_where import (
+    ArrayWhereColumn,
+    FullTextWhereColumn,
+    JsonbWhereColumn,
+    PgRange,
+    RangeWhereColumn,
+)
 from pysqlboiler.queries.qm import QueryMod
 from pysqlboiler.queries.query import (
     CTEClause,
@@ -23,15 +38,26 @@ from pysqlboiler.queries.query import (
 from pysqlboiler.queries.where import WhereColumn
 
 __all__ = [
+    "ArrayWhereColumn",
     "CTEClause",
     "Dialect",
+    "FullTextWhereColumn",
+    "GeoPoint",
+    "GeoWhereColumn",
+    "HStoreWhereColumn",
     "JoinClause",
+    "JsonbWhereColumn",
+    "LTreeWhereColumn",
     "LoadClause",
     "MYSQL_DIALECT",
     "POSTGRES_DIALECT",
+    "PgRange",
     "Query",
     "QueryMod",
+    "RangeWhereColumn",
     "SQLITE_DIALECT",
+    "TextWhereColumn",
+    "VectorWhereColumn",
     "WhereClause",
     "WhereColumn",
     "aexecute_eager_loads",

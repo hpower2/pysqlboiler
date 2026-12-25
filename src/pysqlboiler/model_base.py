@@ -7,13 +7,16 @@ from dataclasses import MISSING, fields as dc_fields, is_dataclass
 from typing import Any, ClassVar, Generic, Optional, Self, TypeVar
 
 from .boil import (
+    AsyncExecutor,
     Columns,
+    Executor,
     HookPoint,
     HookRegistry,
     TimestampFormat,
     aexec_execute,
     aexec_fetchall,
     aexec_fetchone,
+    copy_insert_rows,
     exec_execute,
     exec_fetchall,
     exec_fetchone,
@@ -613,6 +616,240 @@ class BaseModel:
             for pk, val in zip(cls.__primary_keys__, pk_values)
         )
         return await cls.query(*pk_mods, *mods).aone(conn)
+
+    # ------------------------------------------------------------------
+    # Bulk insert, COPY, and PostgreSQL MERGE
+    # ------------------------------------------------------------------
+
+    @classmethod
+    def bulk_insert(
+        cls,
+        conn: Executor,
+        objs: Sequence[Self],
+        *,
+        columns: Optional[Columns] = None,
+        on_conflict_do_nothing: bool = False,
+    ) -> list[Self]:
+        """Insert multiple model instances in a single multi-row INSERT statement."""
+        if not objs:
+            return []
+
+        for obj in objs:
+            obj._apply_insert_timestamps()
+
+        col_spec = columns if columns is not None else infer()
+        insert_cols = resolve_insert_columns(
+            cls.__columns__,
+            cls.__identity_columns__,
+            cls.__default_columns__,
+            objs[0].to_dict(),
+            col_spec,
+        )
+        row_tuples = [
+            tuple(getattr(obj, col, None) for col in insert_cols) for obj in objs
+        ]
+
+        dialect = cls._get_dialect()
+        q = Query(dialect=dialect, from_table=cls.__table__)
+        sql, params = q.build_bulk_insert(
+            cls.__table__,
+            insert_cols,
+            row_tuples,
+            returning=cls.__columns__ if dialect.supports_returning else (),
+            on_conflict_do_nothing=on_conflict_do_nothing,
+            vector_cols=cls.__vector_columns__,
+            jsonb_cols=cls.__jsonb_columns__,
+        )
+
+        if dialect.supports_returning:
+            rows = exec_fetchall(conn, sql, params)
+            if len(rows) == len(objs):
+                for obj, row in zip(objs, rows, strict=True):
+                    obj._hydrate_from_row(row)
+                return list(objs)
+            return [cls.from_row(row) for row in rows]
+
+        exec_execute(conn, sql, params)
+        return list(objs)
+
+    @classmethod
+    async def abulk_insert(
+        cls,
+        conn: AsyncExecutor,
+        objs: Sequence[Self],
+        *,
+        columns: Optional[Columns] = None,
+        on_conflict_do_nothing: bool = False,
+    ) -> list[Self]:
+        """Async version of bulk_insert()."""
+        if not objs:
+            return []
+
+        for obj in objs:
+            obj._apply_insert_timestamps()
+
+        col_spec = columns if columns is not None else infer()
+        insert_cols = resolve_insert_columns(
+            cls.__columns__,
+            cls.__identity_columns__,
+            cls.__default_columns__,
+            objs[0].to_dict(),
+            col_spec,
+        )
+        row_tuples = [
+            tuple(getattr(obj, col, None) for col in insert_cols) for obj in objs
+        ]
+
+        dialect = cls._get_dialect()
+        q = Query(dialect=dialect, from_table=cls.__table__)
+        sql, params = q.build_bulk_insert(
+            cls.__table__,
+            insert_cols,
+            row_tuples,
+            returning=cls.__columns__ if dialect.supports_returning else (),
+            on_conflict_do_nothing=on_conflict_do_nothing,
+            vector_cols=cls.__vector_columns__,
+            jsonb_cols=cls.__jsonb_columns__,
+        )
+
+        if dialect.supports_returning:
+            rows = await aexec_fetchall(conn, sql, params)
+            if len(rows) == len(objs):
+                for obj, row in zip(objs, rows, strict=True):
+                    obj._hydrate_from_row(row)
+                return list(objs)
+            return [cls.from_row(row) for row in rows]
+
+        await aexec_execute(conn, sql, params)
+        return list(objs)
+
+    @classmethod
+    def copy_insert(
+        cls,
+        conn: Any,
+        objs: Sequence[Self],
+        *,
+        columns: Optional[Columns] = None,
+    ) -> int:
+        """Bulk-load models via PostgreSQL ``COPY ... FROM STDIN``."""
+        if not objs:
+            return 0
+
+        for obj in objs:
+            obj._apply_insert_timestamps()
+
+        col_spec = columns if columns is not None else infer()
+        insert_cols = resolve_insert_columns(
+            cls.__columns__,
+            cls.__identity_columns__,
+            cls.__default_columns__,
+            objs[0].to_dict(),
+            col_spec,
+        )
+        row_tuples = [
+            tuple(getattr(obj, col, None) for col in insert_cols) for obj in objs
+        ]
+        return copy_insert_rows(conn, cls.__table__, insert_cols, row_tuples)
+
+    @classmethod
+    def merge(
+        cls,
+        conn: Executor,
+        obj: Self,
+        *,
+        match_columns: Sequence[str],
+        update_columns: Optional[Columns] = None,
+        insert_columns: Optional[Columns] = None,
+    ) -> int:
+        """Execute a PostgreSQL 16/17 native ``MERGE INTO`` for a single model."""
+        obj._apply_insert_timestamps()
+        obj._apply_update_timestamps()
+
+        all_values = obj.to_dict()
+        ins_spec = insert_columns if insert_columns is not None else infer()
+        ins_cols = resolve_insert_columns(
+            cls.__columns__,
+            cls.__identity_columns__,
+            cls.__default_columns__,
+            all_values,
+            ins_spec,
+        )
+        match_cols = tuple(match_columns)
+        upd_spec = update_columns if update_columns is not None else infer()
+        upd_cols = resolve_update_columns(
+            cls.__columns__,
+            match_cols,
+            cls.__identity_columns__,
+            upd_spec,
+        )
+
+        needed: list[str] = []
+        seen: set[str] = set()
+        for col in (*match_cols, *ins_cols, *upd_cols):
+            if col not in seen:
+                seen.add(col)
+                needed.append(col)
+        merge_values = {col: all_values.get(col) for col in needed}
+
+        q = Query(dialect=cls._get_dialect(), from_table=cls.__table__)
+        sql, params = q.build_merge(
+            cls.__table__,
+            merge_values,
+            match_cols=match_cols,
+            update_cols=upd_cols,
+            insert_cols=ins_cols,
+        )
+        return exec_execute(conn, sql, params)
+
+    @classmethod
+    async def amerge(
+        cls,
+        conn: AsyncExecutor,
+        obj: Self,
+        *,
+        match_columns: Sequence[str],
+        update_columns: Optional[Columns] = None,
+        insert_columns: Optional[Columns] = None,
+    ) -> int:
+        """Async version of merge()."""
+        obj._apply_insert_timestamps()
+        obj._apply_update_timestamps()
+
+        all_values = obj.to_dict()
+        ins_spec = insert_columns if insert_columns is not None else infer()
+        ins_cols = resolve_insert_columns(
+            cls.__columns__,
+            cls.__identity_columns__,
+            cls.__default_columns__,
+            all_values,
+            ins_spec,
+        )
+        match_cols = tuple(match_columns)
+        upd_spec = update_columns if update_columns is not None else infer()
+        upd_cols = resolve_update_columns(
+            cls.__columns__,
+            match_cols,
+            cls.__identity_columns__,
+            upd_spec,
+        )
+
+        needed: list[str] = []
+        seen: set[str] = set()
+        for col in (*match_cols, *ins_cols, *upd_cols):
+            if col not in seen:
+                seen.add(col)
+                needed.append(col)
+        merge_values = {col: all_values.get(col) for col in needed}
+
+        q = Query(dialect=cls._get_dialect(), from_table=cls.__table__)
+        sql, params = q.build_merge(
+            cls.__table__,
+            merge_values,
+            match_cols=match_cols,
+            update_cols=upd_cols,
+            insert_cols=ins_cols,
+        )
+        return await aexec_execute(conn, sql, params)
 
 
 class ModelQuery(Generic[ModelT]):

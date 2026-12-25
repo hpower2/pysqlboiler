@@ -6,7 +6,7 @@ from . import boil
 from .model_base import BaseModel, M, ModelQuery
 from .queries import qm
 
-__version__ = "0.1.0"
+__version__ = "0.2.0"
 
 __all__ = [
     "M",

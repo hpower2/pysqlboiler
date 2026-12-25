@@ -17,6 +17,7 @@ from .config import (
     load_config,
 )
 from .drivers import ForeignKey, get_driver
+from .drivers.psql import PostgreSQLDriver
 
 
 def _flatten_list_arg(values: Optional[Sequence[str]]) -> Optional[list[str]]:
@@ -193,6 +194,13 @@ def _build_parser() -> argparse.ArgumentParser:
         help="Introspect a PostgreSQL database and generate models.",
     )
     _add_common_options(psql_parser)
+    psql_parser.add_argument(
+        "--extensions",
+        nargs="*",
+        default=None,
+        metavar="EXT",
+        help="Additional PostgreSQL extensions to enable during codegen (e.g. vector postgis).",
+    )
 
     sqlite_parser = subparsers.add_parser(
         "sqlite",
@@ -206,6 +214,7 @@ def _build_parser() -> argparse.ArgumentParser:
 def _run(args: argparse.Namespace) -> int:
     whitelist = _flatten_list_arg(args.whitelist)
     blacklist = _flatten_list_arg(args.blacklist)
+    extensions = _flatten_list_arg(getattr(args, "extensions", None))
     add_soft_deletes = False if args.no_soft_deletes else None
 
     cfg: BoilerConfig = load_config(
@@ -223,6 +232,7 @@ def _run(args: argparse.Namespace) -> int:
         timestamp_format=args.timestamp_format,
         templates_dir=args.templates_dir,
         wipe=args.wipe,
+        extensions=extensions,
     )
 
     if args.debug:
@@ -237,20 +247,33 @@ def _run(args: argparse.Namespace) -> int:
     virtual_fkeys = _build_virtual_fkeys(cfg.virtual_relationships)
     soft_delete_col = cfg.soft_delete_col if cfg.add_soft_deletes else ""
 
-    db_info = driver.assemble(
-        cfg.dsn,
-        schema=cfg.schema,
-        whitelist=cfg.whitelist,
-        blacklist=cfg.blacklist,
-        virtual_fkeys=virtual_fkeys,
-        soft_delete_col=soft_delete_col,
-        aliases=cfg.aliases or None,
-    )
+    if isinstance(driver, PostgreSQLDriver):
+        db_info = driver.assemble(
+            cfg.dsn,
+            schema=cfg.schema,
+            whitelist=cfg.whitelist,
+            blacklist=cfg.blacklist,
+            virtual_fkeys=virtual_fkeys,
+            soft_delete_col=soft_delete_col,
+            aliases=cfg.aliases or None,
+            extra_extensions=cfg.extensions,
+        )
+    else:
+        db_info = driver.assemble(
+            cfg.dsn,
+            schema=cfg.schema,
+            whitelist=cfg.whitelist,
+            blacklist=cfg.blacklist,
+            virtual_fkeys=virtual_fkeys,
+            soft_delete_col=soft_delete_col,
+            aliases=cfg.aliases or None,
+        )
 
     if args.debug:
         print(
             f"[debug] introspected {len(db_info.tables)} tables, "
-            f"{len(db_info.enums)} enums, {len(virtual_fkeys)} virtual FKs",
+            f"{len(db_info.enums)} enums, {len(virtual_fkeys)} virtual FKs, "
+            f"{len(db_info.extensions)} extensions",
             file=sys.stderr,
         )
 
@@ -259,12 +282,16 @@ def _run(args: argparse.Namespace) -> int:
     table_count = len(db_info.tables)
     col_count = sum(len(t.columns) for t in db_info.tables)
     enum_count = len(db_info.enums)
+    ext_suffix = ""
+    if db_info.extensions:
+        ext_summary = ", ".join(f"{ext.name} {ext.version}" for ext in db_info.extensions)
+        ext_suffix = f", extensions: {ext_summary}"
 
     if args.check:
         if in_sync:
             print(
                 f"pysqlboiler: {cfg.output} is up to date "
-                f"({table_count} tables, {col_count} columns, {enum_count} enums)"
+                f"({table_count} tables, {col_count} columns, {enum_count} enums{ext_suffix})"
             )
             return 0
         print(
@@ -278,7 +305,7 @@ def _run(args: argparse.Namespace) -> int:
 
     print(
         f"pysqlboiler: generated {cfg.output} "
-        f"({table_count} tables, {col_count} columns, {enum_count} enums)"
+        f"({table_count} tables, {col_count} columns, {enum_count} enums{ext_suffix})"
     )
     return 0
 

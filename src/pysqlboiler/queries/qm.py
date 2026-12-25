@@ -9,6 +9,8 @@ from typing import Any, Protocol
 from pysqlboiler.queries.query import CTEClause, JoinClause, LoadClause, Query, WhereClause
 
 _IN_PLACEHOLDER_RE = re.compile(r"\(\s*\?\s*\)|\?")
+_TIME_BUCKET_INTERVAL_RE = re.compile(r"^[a-zA-Z0-9\s:.,+-]+$")
+_ALIAS_RE = re.compile(r"^[a-zA-Z_][a-zA-Z0-9_]*$")
 
 
 class QueryMod(Protocol):
@@ -232,6 +234,37 @@ def for_(clause: str) -> QueryMod:
 
     def _mod(q: Query) -> None:
         q.for_clause = clause
+
+    return _mod
+
+
+def for_update_skip_locked() -> QueryMod:
+    """Lock selected rows with ``FOR UPDATE SKIP LOCKED`` (PostgreSQL job-queue pattern)."""
+
+    def _mod(q: Query) -> None:
+        q.for_clause = "UPDATE SKIP LOCKED"
+
+    return _mod
+
+
+def for_no_key_update() -> QueryMod:
+    """Lock selected rows with ``FOR NO KEY UPDATE``."""
+
+    def _mod(q: Query) -> None:
+        q.for_clause = "NO KEY UPDATE"
+
+    return _mod
+
+
+def time_bucket(interval: str, col: str, alias: str = "bucket") -> QueryMod:
+    """Append a TimescaleDB ``time_bucket('<interval>', <col>) AS <alias>`` projection."""
+    if not interval.strip() or not _TIME_BUCKET_INTERVAL_RE.match(interval) or "--" in interval:
+        raise ValueError(f"Invalid time_bucket interval: {interval!r}")
+    if not _ALIAS_RE.match(alias):
+        raise ValueError(f"Invalid time_bucket alias: {alias!r}")
+
+    def _mod(q: Query) -> None:
+        q.select_cols.append(f"time_bucket('{interval}', {col}) AS {alias}")
 
     return _mod
 

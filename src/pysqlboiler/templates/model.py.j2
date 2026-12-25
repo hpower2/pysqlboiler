@@ -57,11 +57,14 @@ _{{ ident }}
     has_decimal=false,
     has_uuid=false,
     has_any=false,
+    has_geopoint=false,
+    has_pgrange=false,
     has_m2m=false,
     enums=[],
     foreign_imports=[],
     foreign_seen=[],
-    col_by_name={}
+    col_by_name={},
+    where_by_mod={}
 ) -%}
 {%- for col in table.columns -%}
   {%- set _ = imp_ns.col_by_name.update({col.name: col}) -%}
@@ -86,12 +89,47 @@ _{{ ident }}
   {%- if "Any" in col.py_type -%}
     {%- set imp_ns.has_any = true -%}
   {%- endif -%}
+  {%- if col.py_type == "GeoPoint" or "[GeoPoint]" in col.py_type -%}
+    {%- set imp_ns.has_geopoint = true -%}
+  {%- endif -%}
+  {%- if "PgRange" in col.py_type -%}
+    {%- set imp_ns.has_pgrange = true -%}
+  {%- endif -%}
+  {%- if col.where_is_generic and col.where_class == "ArrayWhereColumn" and not (col.py_type.startswith("list[") and col.py_type.endswith("]")) -%}
+    {%- set imp_ns.has_any = true -%}
+  {%- endif -%}
+  {%- set w_mod = col.where_import -%}
+  {%- set w_cls = col.where_class -%}
+  {%- if w_mod not in imp_ns.where_by_mod -%}
+    {%- set _ = imp_ns.where_by_mod.update({w_mod: [w_cls]}) -%}
+  {%- elif w_cls not in imp_ns.where_by_mod[w_mod] -%}
+    {%- set _ = imp_ns.where_by_mod[w_mod].append(w_cls) -%}
+  {%- endif -%}
   {%- if col.enum_name and col.py_type not in imp_ns.enums -%}
     {%- set _ = imp_ns.enums.append(col.py_type) -%}
   {%- endif -%}
 {%- endfor -%}
 {%- if table.relationships -%}
   {%- set imp_ns.has_any = true -%}
+  {%- if "pysqlboiler.queries.where" not in imp_ns.where_by_mod -%}
+    {%- set _ = imp_ns.where_by_mod.update({"pysqlboiler.queries.where": ["WhereColumn"]}) -%}
+  {%- elif "WhereColumn" not in imp_ns.where_by_mod["pysqlboiler.queries.where"] -%}
+    {%- set _ = imp_ns.where_by_mod["pysqlboiler.queries.where"].append("WhereColumn") -%}
+  {%- endif -%}
+{%- endif -%}
+{%- if imp_ns.has_geopoint -%}
+  {%- if "pysqlboiler.queries.ext_where" not in imp_ns.where_by_mod -%}
+    {%- set _ = imp_ns.where_by_mod.update({"pysqlboiler.queries.ext_where": ["GeoPoint"]}) -%}
+  {%- elif "GeoPoint" not in imp_ns.where_by_mod["pysqlboiler.queries.ext_where"] -%}
+    {%- set _ = imp_ns.where_by_mod["pysqlboiler.queries.ext_where"].append("GeoPoint") -%}
+  {%- endif -%}
+{%- endif -%}
+{%- if imp_ns.has_pgrange -%}
+  {%- if "pysqlboiler.queries.pg_where" not in imp_ns.where_by_mod -%}
+    {%- set _ = imp_ns.where_by_mod.update({"pysqlboiler.queries.pg_where": ["PgRange"]}) -%}
+  {%- elif "PgRange" not in imp_ns.where_by_mod["pysqlboiler.queries.pg_where"] -%}
+    {%- set _ = imp_ns.where_by_mod["pysqlboiler.queries.pg_where"].append("PgRange") -%}
+  {%- endif -%}
 {%- endif -%}
 {%- for rel in table.relationships -%}
   {%- if rel.kind == "many_to_many" -%}
@@ -133,6 +171,13 @@ _{{ ident }}
   {%- if col.is_jsonb %}{% set _ = jsonb_cols.append(col.name) %}{% endif -%}
   {%- if col.is_vector %}{% set _ = vec_cols.append(col.name) %}{% endif -%}
 {%- endfor -%}
+{%- set queries_imports = ["QueryMod"] -%}
+{%- if imp_ns.has_m2m %}{% set _ = queries_imports.append("Query") %}{% set _ = queries_imports.append("get_dialect") %}{% endif -%}
+{%- if "pysqlboiler.queries" in imp_ns.where_by_mod -%}
+  {%- for sym in imp_ns.where_by_mod["pysqlboiler.queries"] -%}
+    {%- if sym not in queries_imports %}{% set _ = queries_imports.append(sym) %}{% endif -%}
+  {%- endfor -%}
+{%- endif -%}
 """Auto-generated model for table ``{{ table.name }}``. DO NOT EDIT."""
 
 from __future__ import annotations
@@ -156,7 +201,12 @@ from uuid import UUID
 
 from pysqlboiler import BaseModel, ModelQuery{% if imp_ns.has_m2m %}, qm{% endif %}
 from pysqlboiler.boil import {{ boil_imports|join(", ") }}
-from pysqlboiler.queries import QueryMod, WhereColumn{% if imp_ns.has_m2m %}, Query, get_dialect{% endif %}
+from pysqlboiler.queries import {{ queries_imports|sort|join(", ") }}
+{%- for mod_path in imp_ns.where_by_mod|sort %}
+{%- if mod_path != "pysqlboiler.queries" %}
+from {{ mod_path }} import {{ imp_ns.where_by_mod[mod_path]|sort|join(", ") }}
+{%- endif %}
+{%- endfor %}
 {%- if imp_ns.enums %}
 
 from .enums import {{ imp_ns.enums|sort|join(", ") }}
@@ -206,7 +256,18 @@ class {{ table.class_name }}Where:
     """Type-safe WHERE column helpers for ``{{ table.name }}``."""
 {% if table.columns %}
 {%- for col in table.columns %}
-    {{ py_ident(col.name)|trim }}: ClassVar[WhereColumn[{{ col.py_type }}]] = WhereColumn({{ (table.name ~ "." ~ col.name)|tojson }})
+{%- if col.where_is_generic %}
+{%- if col.where_class == "ArrayWhereColumn" %}
+{%- set elem_type = col.py_type[5:-1] if (col.py_type.startswith("list[") and col.py_type.endswith("]")) else "Any" %}
+    {{ py_ident(col.name)|trim }}: ClassVar[{{ col.where_class }}[{{ elem_type }}]] = {{ col.where_class }}({{ (table.name ~ "." ~ col.name)|tojson }})
+{%- elif col.where_class == "RangeWhereColumn" and col.py_type.startswith("PgRange[") and col.py_type.endswith("]") %}
+    {{ py_ident(col.name)|trim }}: ClassVar[{{ col.where_class }}[{{ col.py_type[8:-1] }}]] = {{ col.where_class }}({{ (table.name ~ "." ~ col.name)|tojson }})
+{%- else %}
+    {{ py_ident(col.name)|trim }}: ClassVar[{{ col.where_class }}[{{ col.py_type }}]] = {{ col.where_class }}({{ (table.name ~ "." ~ col.name)|tojson }})
+{%- endif %}
+{%- else %}
+    {{ py_ident(col.name)|trim }}: ClassVar[{{ col.where_class }}] = {{ col.where_class }}({{ (table.name ~ "." ~ col.name)|tojson }})
+{%- endif %}
 {%- endfor %}
 {% else %}
     pass

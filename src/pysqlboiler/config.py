@@ -74,6 +74,7 @@ class BoilerConfig:
     aliases: dict[str, Any] = dataclasses.field(default_factory=dict)
     type_replacements: tuple[TypeReplace, ...] = ()
     virtual_relationships: tuple[VirtualRelationship, ...] = ()
+    extensions: tuple[str, ...] = ()
 
     def should_include_table(self, table_name: str) -> bool:
         """Return True if *table_name* passes whitelist and blacklist filters."""
@@ -260,6 +261,7 @@ def load_config(
     timestamp_format: Optional[TimestampFormat] = None,
     templates_dir: Optional[Union[str, pathlib.Path]] = None,
     wipe: Optional[bool] = None,
+    extensions: Optional[Sequence[str]] = None,
     env: Optional[Mapping[str, str]] = None,
 ) -> BoilerConfig:
     """Load, merge, and validate a :class:`BoilerConfig`.
@@ -406,6 +408,22 @@ def load_config(
     raw_rels = _get_opt(data, "relationships", "virtual_relationships", default=())
     resolved_rels = _parse_virtual_relationships(raw_rels)
 
+    raw_toml_extensions = _get_opt(
+        driver_section, "extensions", default=_get_opt(data, "extensions")
+    )
+    toml_extensions = _parse_str_tuple(raw_toml_extensions, "extensions")
+    cli_extensions = (
+        _parse_str_tuple(extensions, "extensions") if extensions is not None else ()
+    )
+    merged_extensions: list[str] = []
+    seen_extensions: set[str] = set()
+    for ext in (*toml_extensions, *cli_extensions):
+        ext_clean = ext.strip()
+        if ext_clean and ext_clean not in seen_extensions:
+            seen_extensions.add(ext_clean)
+            merged_extensions.append(ext_clean)
+    resolved_extensions = tuple(merged_extensions)
+
     return BoilerConfig(
         driver=resolved_driver,
         dsn=resolved_dsn,
@@ -423,4 +441,5 @@ def load_config(
         aliases=resolved_aliases,
         type_replacements=resolved_types,
         virtual_relationships=resolved_rels,
+        extensions=resolved_extensions,
     )

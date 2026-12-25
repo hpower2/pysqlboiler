@@ -1,6 +1,6 @@
 # pysqlboiler — Grand Plan & Roadmap (`TODO.md`)
 
-`pysqlboiler` v0.1 focuses on being **rock-solid for modern PostgreSQL (`>= 16`)** (plus built-in SQLite for zero-infra local testing). Everything below is our grand plan for expanding `pysqlboiler` into the definitive database-first Python ORM.
+`pysqlboiler` v0.2 focuses on being **rock-solid for modern PostgreSQL (`>= 16`)** (plus built-in SQLite for zero-infra local testing). Everything below is our grand plan for expanding `pysqlboiler` into the definitive database-first Python ORM.
 
 Want to help build any of these? Read [`CONTRIBUTING.md`](./CONTRIBUTING.md) first — **only AI-generated PRs are accepted!**
 
@@ -14,11 +14,12 @@ Want to help build any of these? Read [`CONTRIBUTING.md`](./CONTRIBUTING.md) fir
 - [x] Built-in `boil.transaction(conn)` / `boil.atransaction(conn)` with nested `SAVEPOINT`s
 - [x] Sync + Async `psycopg3` executors, 9 lifecycle hooks, `ON CONFLICT` upsert, soft deletes, auto-timestamps (`datetime` / `epoch_ms` / `epoch_s`)
 - [x] Recursive batched eager loading (`qm.load("orders.items")`) + M2M join tables + **virtual relationships** for loose-table schemas
-- [ ] PostgreSQL 16/17 native `MERGE` statement helper (`boil.merge(...)`)
-- [ ] PostgreSQL `pgvector` typed distance helpers on `WhereColumn` / `qm` (`cosine_distance`, `l2_distance`, `inner_product`)
-- [ ] PostgreSQL `JSONB` path query operators (`contains`, `has_key`, `path_eq`)
+- [x] PostgreSQL 16/17 native `MERGE` statement helper (`merge` / `build_merge`)
+- [x] PostgreSQL `pgvector` typed distance helpers on `WhereColumn` / `qm` (`cosine_within`, `cosine_similarity_gte`, `l2_within`, `inner_product_lt`, `l1_within`, `order_by_cosine`, `order_by_l2`, `order_by_inner_product`)
+- [x] PostgreSQL `JSONB` path query operators (`contains`, `contained_by`, `has_key`, `has_any_keys`, `has_all_keys`, `jsonpath_exists`, `jsonpath_match`, `text_eq`, `text_ilike`)
 - [ ] Composite primary key & composite unique `find_by_*` ergonomics
-- [ ] `psycopg_pool.ConnectionPool` / `AsyncConnectionPool` integration helpers
+- [x] `psycopg_pool.ConnectionPool` / `AsyncConnectionPool` integration helpers (`boil.create_pool` / `boil.acreate_pool` via `pysqlboiler[pool]`)
+- [x] **Shipped in v0.2.0:** First-class PostgreSQL `>= 16` extensions & native power features — **PostGIS** (`GeoWhereColumn`, `GeoPoint`), **`pg_trgm`** (`TextWhereColumn`), **`ltree`** (`LTreeWhereColumn`), **`hstore`** (`HStoreWhereColumn`), **TimescaleDB** (`qm.time_bucket`), **Full-Text Search** (`FullTextWhereColumn`), **Arrays** (`ArrayWhereColumn`), **Ranges** (`RangeWhereColumn`, `PgRange`), **`bulk_insert` / `COPY ... FROM STDIN`** (`copy_insert` / `boil.copy_insert_rows`), **`FOR UPDATE SKIP LOCKED`** (`qm.for_update_skip_locked()`), **`SET LOCAL`** (`boil.set_local`), and **`LISTEN` / `NOTIFY`** (`boil.listen` / `boil.notify`)
 - [ ] Generated per-table `pytest` compatibility test suite (opt-in `--generate-tests`)
 
 ## Phase 2 — Multi-Database Drivers (Grand Plan)

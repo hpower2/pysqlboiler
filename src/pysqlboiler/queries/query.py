@@ -437,3 +437,92 @@ class Query:
         else:
             sql = f"INSERT IGNORE INTO {tbl} ({', '.join(cols_sql)}) VALUES ({', '.join(vals_sql)})"
         return sql, tuple(params)
+
+    def build_bulk_insert(
+        self,
+        table: str,
+        columns: Sequence[str],
+        rows: Sequence[Sequence[Any]],
+        *,
+        returning: Sequence[str] = (),
+        on_conflict_do_nothing: bool = False,
+        vector_cols: frozenset[str] = frozenset(),
+        jsonb_cols: frozenset[str] = frozenset(),
+    ) -> tuple[str, tuple[Any, ...]]:
+        """Compile a multi-row INSERT query into ``(sql, params)``."""
+        if not columns:
+            raise ValueError("build_bulk_insert requires at least one column")
+        if not rows:
+            raise ValueError("build_bulk_insert requires at least one row")
+
+        tbl = self._format_table(table)
+        cols_sql = ", ".join(self.dialect.quote(c) for c in columns)
+        params: list[Any] = []
+        row_groups: list[str] = []
+
+        for row in rows:
+            if len(row) != len(columns):
+                raise ValueError(
+                    f"Row length {len(row)} does not match column count {len(columns)}"
+                )
+            row_phs: list[str] = []
+            for col, val in zip(columns, row, strict=True):
+                ph_sql, adapted = self._wrap_value(col, val, vector_cols, jsonb_cols)
+                row_phs.append(ph_sql)
+                params.append(adapted)
+            row_groups.append(f"({', '.join(row_phs)})")
+
+        values_sql = ", ".join(row_groups)
+        if on_conflict_do_nothing and not self.dialect.supports_on_conflict:
+            sql = f"INSERT IGNORE INTO {tbl} ({cols_sql}) VALUES {values_sql}"
+        else:
+            sql = f"INSERT INTO {tbl} ({cols_sql}) VALUES {values_sql}"
+            if on_conflict_do_nothing:
+                sql += " ON CONFLICT DO NOTHING"
+
+        if returning and self.dialect.supports_returning:
+            ret_cols = ", ".join(self.dialect.quote(c) for c in returning)
+            sql += f" RETURNING {ret_cols}"
+
+        return sql, tuple(params)
+
+    def build_merge(
+        self,
+        table: str,
+        values: dict[str, Any],
+        match_cols: Sequence[str],
+        update_cols: Sequence[str],
+        *,
+        insert_cols: Optional[Sequence[str]] = None,
+    ) -> tuple[str, tuple[Any, ...]]:
+        """Compile a PostgreSQL 16/17 native ``MERGE INTO`` statement."""
+        if not values:
+            raise ValueError("build_merge requires at least one column value")
+        if not match_cols:
+            raise ValueError("build_merge requires at least one match column")
+
+        tbl = self._format_table(table)
+        src_cols = list(values.keys())
+        ph = self.dialect.placeholder
+        val_phs = ", ".join(ph for _ in src_cols)
+        src_col_list = ", ".join(self.dialect.quote(c) for c in src_cols)
+        params = tuple(values[c] for c in src_cols)
+
+        on_clause = " AND ".join(
+            f"t.{self.dialect.quote(c)} = s.{self.dialect.quote(c)}" for c in match_cols
+        )
+        sql = f"MERGE INTO {tbl} AS t USING (VALUES ({val_phs})) AS s({src_col_list}) ON {on_clause}"
+
+        if update_cols:
+            set_clause = ", ".join(
+                f"{self.dialect.quote(c)} = s.{self.dialect.quote(c)}" for c in update_cols
+            )
+            sql += f" WHEN MATCHED THEN UPDATE SET {set_clause}"
+
+        ins_cols = list(insert_cols) if insert_cols is not None else src_cols
+        if ins_cols:
+            ins_target = ", ".join(self.dialect.quote(c) for c in ins_cols)
+            ins_source = ", ".join(f"s.{self.dialect.quote(c)}" for c in ins_cols)
+            sql += f" WHEN NOT MATCHED THEN INSERT ({ins_target}) VALUES ({ins_source})"
+
+        return sql, params

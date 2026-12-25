@@ -32,6 +32,8 @@ Most Python ORMs force you to mirror your SQL schema by hand in Python classes a
 
 ```bash
 pip install pysqlboiler
+# with optional psycopg_pool connection pooling
+pip install "pysqlboiler[pool]"
 # or with uv
 uv add pysqlboiler
 ```
@@ -87,7 +89,7 @@ with psycopg.connect("postgresql://postgres:secret@localhost:5432/mydb") as conn
 
 Available `WhereColumn[T]` methods: `eq`, `neq`, `gt`, `gte`, `lt`, `lte`, `in_`, `nin`, `like`, `ilike`, `is_null`, `is_not_null`.
 
-Composable `qm` modifiers: `select`, `distinct`, `from_`, `where`, `and_`, `or_`, `expr`, `or2`, `where_in`, `and_in`, `or_in`, `where_not_in`, `inner_join`, `left_outer_join`, `right_outer_join`, `full_outer_join`, `group_by`, `having`, `order_by`, `limit`, `offset`, `for_`, `with_`, `load`, `with_deleted`, `sql`.
+Composable `qm` modifiers: `select`, `distinct`, `from_`, `where`, `and_`, `or_`, `expr`, `or2`, `where_in`, `and_in`, `or_in`, `where_not_in`, `inner_join`, `left_outer_join`, `right_outer_join`, `full_outer_join`, `group_by`, `having`, `order_by`, `limit`, `offset`, `for_`, `for_update_skip_locked`, `for_no_key_update`, `time_bucket`, `with_`, `load`, `with_deleted`, `sql`.
 
 ---
 
@@ -306,6 +308,270 @@ User.add_hook(boil.HookPoint.BEFORE_UPDATE, normalize_email)
 # Bypass hooks temporarily (e.g. during data backfills or migrations)
 with boil.skip_hooks():
     u.insert(conn)
+```
+
+---
+
+## PostgreSQL >= 16 Extensions & Native Power Features
+
+`pysqlboiler` ships zero-dependency, strictly-typed query helpers for modern PostgreSQL `>= 16` types, extensions, bulk ingestion, job-queue locking, RLS, pub/sub, and connection pooling.
+
+### `pgvector` — Vector Similarity Search (`VectorWhereColumn`)
+
+```python
+from pysqlboiler import qm
+from app.db_gen import DocumentWhere, documents
+
+query_vec = [0.12, -0.45, 0.88]
+
+nearest = documents(
+    DocumentWhere.embedding.cosine_within(query_vec, 0.25),
+    DocumentWhere.embedding.order_by_cosine(query_vec),
+    qm.limit(10),
+).all(conn)
+
+# Also available: cosine_similarity_gte, l2_within, inner_product_lt,
+# l1_within, order_by_l2, order_by_inner_product
+```
+
+### `PostGIS` — Spatial & Geospatial Queries (`GeoWhereColumn`, `GeoPoint`)
+
+```python
+from pysqlboiler import qm
+from pysqlboiler.queries.ext_where import GeoPoint
+from app.db_gen import PlaceWhere, places
+
+nearby = places(
+    PlaceWhere.location.dwithin(lng=106.8272, lat=-6.1751, meters=2500),
+    PlaceWhere.location.order_by_distance(lng=106.8272, lat=-6.1751),
+    qm.limit(20),
+).all(conn)
+
+in_box = places(
+    PlaceWhere.location.within_bbox(106.75, -6.25, 106.90, -6.10),
+).all(conn)
+
+point = GeoPoint(lng=106.8272, lat=-6.1751)  # point.to_wkt() -> "SRID=4326;POINT(...)"
+# Also available: intersects_wkt, contains_wkt
+```
+
+### `pg_trgm` — Fuzzy Trigram Text Search (`TextWhereColumn`)
+
+```python
+from pysqlboiler import qm
+from app.db_gen import ProductWhere, products
+
+matches = products(
+    ProductWhere.name.trgm_similarity_gte("espresso", 0.3),
+    ProductWhere.name.order_by_trgm("espresso"),
+    qm.limit(15),
+).all(conn)
+
+# Also available: trgm_similar, word_similar, strict_word_similar
+```
+
+### `ltree` — Hierarchical Paths (`LTreeWhereColumn`)
+
+```python
+from app.db_gen import CategoryWhere, categories
+
+subtrees = categories(
+    CategoryWhere.path.descendant_of("electronics.audio"),
+).all(conn)
+
+# Also available: ancestor_of, lquery("*.headphones.*"), ltxtquery("Audio & !Legacy")
+```
+
+### `hstore` — Key/Value Pairs (`HStoreWhereColumn`)
+
+```python
+from app.db_gen import ItemWhere, items
+
+tagged = items(
+    ItemWhere.attrs.has_key("color"),
+    ItemWhere.attrs.contains({"color": "green", "size": "M"}),
+    ItemWhere.attrs.key_eq("edition", "limited"),
+).all(conn)
+
+# Also available: has_all_keys, has_any_keys
+```
+
+### `TimescaleDB` — Time-Bucket Aggregations (`qm.time_bucket`)
+
+```python
+from dataclasses import dataclass
+from datetime import datetime
+from pysqlboiler import qm
+from app.db_gen import SensorReadingWhere, sensor_readings
+
+@dataclass
+class BucketAvg:
+    bucket: datetime
+    avg_temp: float
+
+rollups = sensor_readings(
+    qm.time_bucket("15 minutes", "recorded_at", alias="bucket"),
+    qm.select("AVG(temperature) AS avg_temp"),
+    SensorReadingWhere.sensor_id.eq("s-01"),
+    qm.group_by("bucket"),
+    qm.order_by("bucket DESC"),
+).bind(conn, BucketAvg)
+```
+
+### `JSONB` — Containment, Key Existence & SQL/JSON Path (`JsonbWhereColumn`)
+
+```python
+from app.db_gen import EventWhere, events
+
+rows = events(
+    EventWhere.payload.contains({"plan": "pro"}),
+    EventWhere.payload.has_key("user_id"),
+    EventWhere.payload.jsonpath_exists("$.items[*] ? (@.price > 50)"),
+    EventWhere.payload.text_eq("source", "mobile"),
+).all(conn)
+
+# Also available: contained_by, has_any_keys, has_all_keys, jsonpath_match, text_ilike
+```
+
+### Full-Text Search — `tsvector` Queries & Ranking (`FullTextWhereColumn`)
+
+```python
+from pysqlboiler import qm
+from app.db_gen import ArticleWhere, articles
+
+hits = articles(
+    ArticleWhere.search_vec.fts_match("postgres OR sqlboiler -legacy", config="english"),
+    ArticleWhere.search_vec.order_by_fts_rank("postgres sqlboiler", config="english"),
+    qm.limit(20),
+).all(conn)
+
+# Also available: fts_plain, fts_phrase
+```
+
+### Native PostgreSQL Arrays (`ArrayWhereColumn`)
+
+```python
+from app.db_gen import PostWhere, posts
+
+tagged = posts(
+    PostWhere.tags.contains(["python", "postgres"]),
+    PostWhere.tags.overlaps(["orm", "codegen"]),
+    PostWhere.tags.any_eq("postgres"),
+).all(conn)
+
+# Also available: contained_by
+```
+
+### Native PostgreSQL Ranges (`RangeWhereColumn`, `PgRange`)
+
+```python
+from datetime import datetime, timezone
+from pysqlboiler.queries.pg_where import PgRange
+from app.db_gen import BookingWhere, bookings
+
+window = PgRange(
+    lower=datetime(2026, 6, 1, 9, 0, tzinfo=timezone.utc),
+    upper=datetime(2026, 6, 1, 12, 0, tzinfo=timezone.utc),
+)
+
+overlapping = bookings(
+    BookingWhere.during.overlaps(window),
+).all(conn)
+
+# Also available: contains_elem, contains_range, adjacent
+```
+
+### Bulk Inserts (`bulk_insert`), Streaming `COPY` (`copy_insert`) & Native `MERGE` (`merge`)
+
+```python
+from pysqlboiler import boil
+from app.db_gen import User, UserColumns
+
+# Multi-row INSERT ... VALUES (...), (...) RETURNING *
+batch = [
+    User(email="a@example.com", name="Ada"),
+    User(email="b@example.com", name="Grace"),
+]
+User.bulk_insert(conn, batch)
+
+# Ultra-fast PostgreSQL COPY ... FROM STDIN protocol
+User.copy_insert(conn, batch)
+# Or directly with raw tuples via boil.copy_insert_rows:
+boil.copy_insert_rows(
+    conn,
+    "users",
+    ["email", "name"],
+    [("c@example.com", "Linus"), ("d@example.com", "Margaret")],
+)
+
+# PostgreSQL 16/17 native MERGE INTO ... WHEN MATCHED / WHEN NOT MATCHED
+u = User(email="a@example.com", name="Ada Lovelace")
+u.merge(
+    conn,
+    match_columns=[UserColumns.EMAIL],
+    update_columns=boil.whitelist(UserColumns.NAME),
+)
+```
+
+### Job-Queue Row Locking (`qm.for_update_skip_locked()`)
+
+```python
+from pysqlboiler import boil, qm
+from app.db_gen import JobWhere, jobs
+
+with boil.transaction(conn):
+    job = jobs(
+        JobWhere.status.eq("pending"),
+        qm.order_by("created_at ASC"),
+        qm.limit(1),
+        qm.for_update_skip_locked(),
+    ).one(conn)
+    if job is not None:
+        job.status = "running"
+        job.update(conn, boil.whitelist("status"))
+```
+
+### Row-Level Security / Transaction-Local Config (`boil.set_local`)
+
+```python
+from pysqlboiler import boil
+from app.db_gen import Invoice, invoices
+
+with boil.transaction(conn):
+    boil.set_local(conn, "app.current_tenant_id", "tenant_42")
+    tenant_invoices: list[Invoice] = invoices().all(conn)
+
+# Async twin: await boil.aset_local(aconn, "app.current_tenant_id", "tenant_42")
+```
+
+### Pub/Sub Events (`boil.listen` & `boil.notify`)
+
+```python
+from pysqlboiler import boil
+
+# Subscribe on a listener connection (async twin: await boil.alisten(...))
+boil.listen(listener_conn, "order_events")
+
+# Emit a notification from any transaction (async twin: await boil.anotify(...))
+boil.notify(conn, "order_events", '{"order_id": 123, "status": "paid"}')
+```
+
+### Connection Pooling (`boil.create_pool` & `boil.acreate_pool`)
+
+Install the optional pool extra (`pip install "pysqlboiler[pool]"`), then create a `dict_row`-configured `psycopg_pool` pool in one call:
+
+```python
+from pysqlboiler import boil
+from app.db_gen import users
+
+with boil.create_pool(DSN, min_size=2, max_size=10) as pool:
+    with pool.connection() as conn:
+        all_users = users().all(conn)
+
+# Async pool:
+async with boil.acreate_pool(DSN, min_size=2, max_size=10) as apool:
+    async with apool.connection() as aconn:
+        all_users = await users().aall(aconn)
 ```
 
 ---

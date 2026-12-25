@@ -263,6 +263,17 @@ class Column:
     is_vector: bool = False
     enum_name: Optional[str] = None
     comment: Optional[str] = None
+    where_class: str = "WhereColumn"
+    where_import: str = "pysqlboiler.queries.where"
+    where_is_generic: bool = True
+
+
+@dataclass(frozen=True)
+class InstalledExtension:
+    """Installed PostgreSQL extension introspected from pg_extension."""
+
+    name: str
+    version: str
 
 
 @dataclass(frozen=True)
@@ -321,6 +332,7 @@ class Table:
     relationships: tuple[Relationship, ...] = ()
     soft_delete_col: Optional[str] = None
     comment: Optional[str] = None
+    is_hypertable: bool = False
 
 
 @dataclass(frozen=True)
@@ -331,3 +343,4 @@ class DBInfo:
     schema: str
     tables: tuple[Table, ...] = ()
     enums: tuple[EnumDef, ...] = ()
+    extensions: tuple[InstalledExtension, ...] = ()

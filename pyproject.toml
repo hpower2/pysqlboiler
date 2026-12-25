@@ -4,7 +4,7 @@ build-backend = "hatchling.build"
 
 [project]
 name = "pysqlboiler"
-version = "0.1.0"
+version = "0.2.0"
 description = "SQL-first Python ORM code generator inspired by Go's SQLBoiler — introspects your live PostgreSQL >= 16 database and generates strictly-typed psycopg3 models."
 readme = "README.md"
 license = { text = "MIT" }
@@ -28,6 +28,9 @@ dependencies = [
 ]
 
 [project.optional-dependencies]
+pool = [
+    "psycopg-pool>=3.2.0",
+]
 dev = [
     "pytest>=8.0",
     "basedpyright>=1.20",

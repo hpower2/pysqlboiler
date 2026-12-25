@@ -11,6 +11,7 @@ from .types import (
     DBInfo,
     EnumDef,
     ForeignKey,
+    InstalledExtension,
     Table,
     to_pascal,
 )
@@ -122,6 +123,7 @@ class PostgreSQLDriver:
         virtual_fkeys: tuple[ForeignKey, ...] = (),
         soft_delete_col: str = "deleted_at",
         aliases: Optional[dict[str, Any]] = None,
+        extra_extensions: tuple[str, ...] = (),
     ) -> DBInfo:
         import psycopg
         from psycopg.rows import dict_row
@@ -132,6 +134,11 @@ class PostgreSQLDriver:
         with psycopg.connect(dsn, row_factory=cast(Any, dict_row)) as conn:
             with conn.cursor() as cur:
                 check_postgres_version(cur)
+                installed_exts = self._load_extensions(cur)
+                installed_set: frozenset[str] = frozenset(
+                    {ext.name for ext in installed_exts} | set(extra_extensions)
+                )
+
                 enums_list = self._load_enums(cur, schema)
                 enum_by_name = {e.name: e for e in enums_list}
 
@@ -152,8 +159,14 @@ class PostgreSQLDriver:
                     pks_by_table,
                     uniques_by_table,
                     enum_by_name,
+                    installed_set,
                 )
                 sql_fkeys = self._load_foreign_keys(cur, schema)
+                hypertables = (
+                    self._load_hypertables(cur, schema)
+                    if "timescaledb" in installed_set
+                    else set()
+                )
 
         tables: list[Table] = []
         for row in selected_tables:
@@ -190,6 +203,7 @@ class PostgreSQLDriver:
                     relationships=(),
                     soft_delete_col=detected_soft_delete,
                     comment=row.get("comment"),
+                    is_hypertable=(tname in hypertables),
                 )
             )
 
@@ -205,7 +219,40 @@ class PostgreSQLDriver:
             schema=schema,
             tables=tuple(resolved_tables),
             enums=tuple(enums_list),
+            extensions=tuple(installed_exts),
         )
+
+    @staticmethod
+    def _load_extensions(cur: Any) -> list[InstalledExtension]:
+        cur.execute(
+            """
+            SELECT extname, extversion
+            FROM pg_extension
+            ORDER BY extname
+            """
+        )
+        return [
+            InstalledExtension(
+                name=str(row["extname"]),
+                version=str(row["extversion"]),
+            )
+            for row in cur.fetchall()
+        ]
+
+    @staticmethod
+    def _load_hypertables(cur: Any, schema: str) -> set[str]:
+        try:
+            cur.execute(
+                """
+                SELECT hypertable_name
+                FROM timescaledb_information.hypertables
+                WHERE hypertable_schema = %s
+                """,
+                (schema,),
+            )
+            return {str(row["hypertable_name"]) for row in cur.fetchall()}
+        except Exception:
+            return set()
 
     @staticmethod
     def _load_enums(cur: Any, schema: str) -> list[EnumDef]:
@@ -310,7 +357,10 @@ class PostgreSQLDriver:
         pks_by_table: dict[str, list[str]],
         uniques_by_table: dict[str, set[str]],
         enum_by_name: dict[str, EnumDef],
+        installed_extensions: frozenset[str] = frozenset(),
     ) -> dict[str, list[Column]]:
+        from ..extensions import default_registry
+
         cur.execute(
             """
             SELECT
@@ -358,6 +408,19 @@ class PostgreSQLDriver:
             )
 
             py_type, enum_name = map_pg_type(data_type, udt_name, enum_by_name)
+            hint = default_registry.resolve_column_hint(
+                udt_name, data_type, installed_extensions
+            )
+            where_class = "WhereColumn"
+            where_import = "pysqlboiler.queries.where"
+            where_is_generic = True
+            if hint is not None:
+                if hint.py_type:
+                    py_type = hint.py_type
+                where_class = hint.where_class
+                where_import = hint.where_import
+                where_is_generic = hint.is_generic_where
+
             cols_by_table[tname].append(
                 Column(
                     name=cname,
@@ -374,6 +437,9 @@ class PostgreSQLDriver:
                     is_vector=udt_name.lower() == "vector",
                     enum_name=enum_name,
                     comment=row.get("comment"),
+                    where_class=where_class,
+                    where_import=where_import,
+                    where_is_generic=where_is_generic,
                 )
             )
         return cols_by_table
