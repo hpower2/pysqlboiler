@@ -42,6 +42,8 @@ pysqlboiler = "pysqlboiler.cli:main"
 [project.urls]
 Homepage = "https://github.com/hpower2/pysqlboiler"
 Repository = "https://github.com/hpower2/pysqlboiler"
+Issues = "https://github.com/hpower2/pysqlboiler/issues"
+Changelog = "https://github.com/hpower2/pysqlboiler/blob/main/CHANGELOG.md"
 
 [tool.hatch.build.targets.wheel]
 packages = ["src/pysqlboiler"]

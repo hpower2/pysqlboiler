@@ -1,0 +1,91 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+
+jobs:
+  lint-and-unit:
+    name: Python ${{ matrix.python-version }} (unit + basedpyright + wheel)
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        python-version: ["3.11", "3.12", "3.13"]
+
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install uv
+        uses: astral-sh/setup-uv@v5
+        with:
+          enable-cache: true
+
+      - name: Set up Python ${{ matrix.python-version }}
+        run: uv python install ${{ matrix.python-version }}
+
+      - name: Sync dependencies
+        run: uv sync --python ${{ matrix.python-version }} --extra dev
+
+      - name: Static type check (basedpyright)
+        run: uv run --python ${{ matrix.python-version }} basedpyright src tests
+
+      - name: Run unit & SQLite E2E tests
+        run: uv run --python ${{ matrix.python-version }} pytest -v
+
+      - name: Build wheel & verify package contents
+        run: |
+          uv build
+          python3 -c '
+          import glob, zipfile
+          wheels = glob.glob("dist/*.whl")
+          assert len(wheels) == 1, wheels
+          with zipfile.ZipFile(wheels[0]) as zf:
+              names = set(zf.namelist())
+              assert "pysqlboiler/py.typed" in names, "Missing py.typed in wheel"
+              assert "pysqlboiler/templates/model.py.j2" in names, "Missing templates/model.py.j2 in wheel"
+              assert "pysqlboiler/templates/enums.py.j2" in names, "Missing templates/enums.py.j2 in wheel"
+              assert "pysqlboiler/templates/init.py.j2" in names, "Missing templates/init.py.j2 in wheel"
+          print("Wheel contents verified:", wheels[0])
+          '
+
+  postgres-e2e:
+    name: Live PostgreSQL ${{ matrix.pg-version }} + pgvector E2E
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        pg-version: ["16", "17"]
+
+    services:
+      postgres:
+        image: pgvector/pgvector:pg${{ matrix.pg-version }}
+        env:
+          POSTGRES_USER: boiler
+          POSTGRES_PASSWORD: boiler_test_password
+          POSTGRES_DB: boiler_test
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd pg_isready
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 10
+
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install uv
+        uses: astral-sh/setup-uv@v5
+        with:
+          enable-cache: true
+
+      - name: Sync dependencies
+        run: uv sync --python 3.12 --extra dev
+
+      - name: Run live PostgreSQL ${{ matrix.pg-version }} E2E test suite
+        env:
+          PYSQLBOILER_TEST_PG_DSN: postgresql://boiler:boiler_test_password@127.0.0.1:5432/boiler_test
+        run: uv run --python 3.12 pytest tests/test_postgres_live_e2e.py -v

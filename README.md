@@ -1,5 +1,7 @@
 # pysqlboiler
 
+[![CI](https://github.com/hpower2/pysqlboiler/actions/workflows/ci.yml/badge.svg)](https://github.com/hpower2/pysqlboiler/actions/workflows/ci.yml)
+[![PyPI](https://img.shields.io/pypi/v/pysqlboiler.svg)](https://pypi.org/project/pysqlboiler/)
 [![Python 3.11+](https://img.shields.io/badge/python-3.11%2B-3776AB?logo=python&logoColor=white)](https://www.python.org/downloads/)
 [![PostgreSQL 16+](https://img.shields.io/badge/PostgreSQL-%3E%3D16-336791?logo=postgresql&logoColor=white)](https://www.postgresql.org/)
 [![License: MIT](https://img.shields.io/badge/license-MIT-green.svg)](LICENSE)
